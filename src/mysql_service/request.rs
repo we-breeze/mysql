@@ -19,6 +19,12 @@ impl MysqlService {
     }
 }
 
+impl<'a> brz_ctx::ContextBinding<'a, MysqlService> for RequestMysql<'a> {
+    fn bind(service: &'a MysqlService, context: &'a Context) -> Self {
+        service.with_ctx(context)
+    }
+}
+
 impl RequestMysql<'_> {
     /// The context associated with this request.
     pub fn context(&self) -> &Context {
