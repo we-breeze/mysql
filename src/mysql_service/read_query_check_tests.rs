@@ -9,7 +9,7 @@ fn literal_check_is_optional_and_does_not_parse_sql() {
         "SELECT 1 /* FOR UPDATE */",
     ] {
         let result = prepare_fetch_query(sql, (), None, None);
-        if cfg!(feature = "ai-strict") {
+        if cfg!(brz_replay_enabled) {
             assert!(
                 matches!(result, Err(MysqlError::InvalidQuery { .. })),
                 "{sql}"
@@ -29,26 +29,23 @@ fn literal_check_is_optional_and_does_not_parse_sql() {
     }
 }
 
-#[cfg(feature = "ai-strict")]
+#[cfg(brz_replay_enabled)]
 #[tokio::test]
 async fn service_fetch_rejects_but_transactions_allow_locking_queries() {
     async fn check_transaction<T: MysqlTransaction>(tx: &mut T, sql: &str) {
         assert!(matches!(
-            tx.fetch_optional::<_, _, i64>(&brz_ctx::Context::default(), sql, ())
-                .await,
+            tx.fetch_optional::<_, _, i64>(sql, ()).await,
             Err(MysqlError::Database { .. })
         ));
         assert!(matches!(
-            tx.fetch_one::<_, _, i64>(&brz_ctx::Context::default(), sql, ())
-                .await,
+            tx.fetch_one::<_, _, i64>(sql, ()).await,
             Err(MysqlError::Database { .. })
         ));
         assert!(matches!(
-            tx.fetch_all::<_, _, i64>(&brz_ctx::Context::default(), sql, ())
-                .await,
+            tx.fetch_all::<_, _, i64>(sql, ()).await,
             Err(MysqlError::Database { .. })
         ));
-        let rows = tx.fetch::<_, _, i64>(&brz_ctx::Context::default(), sql, ());
+        let rows = tx.fetch::<_, _, i64>(sql, ());
         pin_mut!(rows);
         assert!(matches!(
             rows.next().await,
@@ -66,19 +63,18 @@ async fn service_fetch_rejects_but_transactions_allow_locking_queries() {
         (&routed, "SELECT id FROM {{tasks}} FOR UPDATE"),
     ] {
         assert!(matches!(
-            Mysql::fetch_optional::<_, _, i64>(service, &brz_ctx::Context::default(), sql, ())
-                .await,
+            Mysql::fetch_optional::<_, _, i64>(service, sql, ()).await,
             Err(MysqlError::InvalidQuery { .. })
         ));
         assert!(matches!(
-            Mysql::fetch_one::<_, _, i64>(service, &brz_ctx::Context::default(), sql, ()).await,
+            Mysql::fetch_one::<_, _, i64>(service, sql, ()).await,
             Err(MysqlError::InvalidQuery { .. })
         ));
         assert!(matches!(
-            Mysql::fetch_all::<_, _, i64>(service, &brz_ctx::Context::default(), sql, ()).await,
+            Mysql::fetch_all::<_, _, i64>(service, sql, ()).await,
             Err(MysqlError::InvalidQuery { .. })
         ));
-        let rows = Mysql::fetch::<_, _, i64>(service, &brz_ctx::Context::default(), sql, ());
+        let rows = Mysql::fetch::<_, _, i64>(service, sql, ());
         pin_mut!(rows);
         assert!(matches!(
             rows.next().await,
@@ -87,6 +83,7 @@ async fn service_fetch_rejects_but_transactions_allow_locking_queries() {
         assert!(rows.next().await.is_none());
     }
     let mut tx = MysqlTransactionService {
+        context: brz_ctx::Context::default(),
         inner: None,
         route: routed.routing.clone(),
         query_timeout: std::time::Duration::from_secs(1),

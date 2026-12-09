@@ -30,34 +30,20 @@ async fn setup(table: &str) -> Option<MysqlService> {
     )
     .await
     .unwrap();
-    db.execute(
-        &brz_ctx::Context::default(),
-        format!("DELETE FROM {table}"),
-        (),
-    )
-    .await
-    .unwrap();
+    db.execute(format!("DELETE FROM {table}"), ())
+        .await
+        .unwrap();
     Some(db)
 }
 
 async fn insert<T: MysqlTransaction>(tx: &mut T, table: &str, id: i64) -> MysqlResult<()> {
-    tx.execute(
-        &brz_ctx::Context::default(),
-        format!("INSERT INTO {table} (id) VALUES (?)"),
-        (id,),
-    )
-    .await?;
+    tx.execute(format!("INSERT INTO {table} (id) VALUES (?)"), (id,))
+        .await?;
     Ok(())
 }
 
 async fn connection<T: MysqlTransaction>(tx: &mut T) -> MysqlResult<u64> {
-    let row: Number = tx
-        .fetch_one(
-            &brz_ctx::Context::default(),
-            "SELECT CONNECTION_ID() AS value",
-            (),
-        )
-        .await?;
+    let row: Number = tx.fetch_one("SELECT CONNECTION_ID() AS value", ()).await?;
     Ok(row.value)
 }
 
@@ -66,10 +52,8 @@ async fn generic_savepoint<T: MysqlNestedTransaction>(
     table: &str,
     id: i64,
 ) -> MysqlResult<()> {
-    tx.with_transaction(&brz_ctx::Context::default(), async |inner| {
-        insert(inner, table, id).await
-    })
-    .await
+    tx.with_transaction(async |inner| insert(inner, table, id).await)
+        .await
 }
 
 #[tokio::test]
@@ -79,14 +63,14 @@ async fn nested_success_stays_on_one_connection_and_outer_rollback_undoes_every_
         return;
     };
     let result: MysqlResult<()> = db
-        .with_transaction(&brz_ctx::Context::default(), async |tx| {
+        .with_transaction(async |tx| {
             let id = connection(tx).await?;
             insert(tx, table, 1).await?;
-            tx.with_transaction(&brz_ctx::Context::default(), async |inner| {
+            tx.with_transaction(async |inner| {
                 assert_eq!(connection(inner).await?, id);
                 insert(inner, table, 2).await?;
                 inner
-                    .with_transaction(&brz_ctx::Context::default(), async |deep| {
+                    .with_transaction(async |deep| {
                         assert_eq!(connection(deep).await?, id);
                         generic_savepoint(deep, table, 3).await
                     })
@@ -106,7 +90,6 @@ async fn nested_success_stays_on_one_connection_and_outer_rollback_undoes_every_
     );
     let count: Number = db
         .fetch_one(
-            &brz_ctx::Context::default(),
             format!("SELECT CAST(COUNT(*) AS UNSIGNED) AS value FROM {table}"),
             (),
         )
@@ -122,10 +105,10 @@ async fn caught_inner_duplicate_rolls_back_only_its_work_and_allows_outer_commit
     let Some(db) = setup(table).await else {
         return;
     };
-    db.with_transaction(&brz_ctx::Context::default(), async |tx| {
+    db.with_transaction(async |tx| {
         insert(tx, table, 1).await?;
         let result = tx
-            .with_transaction(&brz_ctx::Context::default(), async |inner| {
+            .with_transaction(async |inner| {
                 insert(inner, table, 2).await?;
                 insert(inner, table, 1).await
             })
@@ -137,7 +120,6 @@ async fn caught_inner_duplicate_rolls_back_only_its_work_and_allows_outer_commit
     .unwrap();
     let row: Number = db
         .fetch_one(
-            &brz_ctx::Context::default(),
             format!("SELECT CAST(SUM(id) AS UNSIGNED) AS value FROM {table}"),
             (),
         )
@@ -153,11 +135,11 @@ async fn cancelled_inner_scope_rolls_back_before_outer_connection_is_reused() {
     let Some(db) = setup(table).await else {
         return;
     };
-    db.with_transaction(&brz_ctx::Context::default(), async |tx| {
+    db.with_transaction(async |tx| {
         insert(tx, table, 1).await?;
         let result = tokio::time::timeout(
             Duration::from_millis(30),
-            tx.with_transaction(&brz_ctx::Context::default(), async |inner| {
+            tx.with_transaction(async |inner| {
                 insert(inner, table, 2).await?;
                 std::future::pending::<MysqlResult<()>>().await
             }),
@@ -170,7 +152,6 @@ async fn cancelled_inner_scope_rolls_back_before_outer_connection_is_reused() {
     .unwrap();
     let count: Number = db
         .fetch_one(
-            &brz_ctx::Context::default(),
             format!("SELECT CAST(COUNT(*) AS UNSIGNED) AS value FROM {table}"),
             (),
         )
@@ -194,46 +175,33 @@ async fn routed_nested_scopes_inherit_and_restore_routing_on_the_same_socket() {
     });
     routed
         .route(1_u64)
-        .with_transaction(&brz_ctx::Context::default(), async |tx| {
+        .with_transaction(async |tx| {
             let id = connection(tx).await?;
             tx.route(2_u64)
-                .with_transaction(&brz_ctx::Context::default(), async |inner| {
+                .with_transaction(async |inner| {
                     assert_eq!(connection(inner).await?, id);
                     inner
-                        .execute(
-                            &brz_ctx::Context::default(),
-                            "INSERT INTO {{items}} (id) VALUES (?)",
-                            (1_i64,),
-                        )
+                        .execute("INSERT INTO {{items}} (id) VALUES (?)", (1_i64,))
                         .await?;
                     inner
-                        .with_transaction(&brz_ctx::Context::default(), async |deep| {
+                        .with_transaction(async |deep| {
                             assert_eq!(connection(deep).await?, id);
-                            deep.execute(
-                                &brz_ctx::Context::default(),
-                                "INSERT INTO {{items}} (id) VALUES (?)",
-                                (2_i64,),
-                            )
-                            .await?;
+                            deep.execute("INSERT INTO {{items}} (id) VALUES (?)", (2_i64,))
+                                .await?;
                             Ok(())
                         })
                         .await
                 })
                 .await?;
             assert_eq!(connection(tx).await?, id);
-            tx.execute(
-                &brz_ctx::Context::default(),
-                "INSERT INTO {{items}} (id) VALUES (?)",
-                (3_i64,),
-            )
-            .await?;
+            tx.execute("INSERT INTO {{items}} (id) VALUES (?)", (3_i64,))
+                .await?;
             Ok(())
         })
         .await
         .unwrap();
     let count: Number = db
         .fetch_one(
-            &brz_ctx::Context::default(),
             format!("SELECT CAST(COUNT(*) AS UNSIGNED) AS value FROM {table}"),
             (),
         )

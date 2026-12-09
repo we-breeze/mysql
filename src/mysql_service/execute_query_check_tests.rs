@@ -1,10 +1,10 @@
 use super::*;
 
 const STATEMENT_REASON: &str = "execute only accepts INSERT, UPDATE, DELETE, REPLACE, or SELECT";
-const TRANSACTION_CONTROL_REASON: &str = "transaction control is managed by MysqlService; use tx.with_transaction(ctx, ...) for nested transactions (SAVEPOINT), or return Ok/Err from the callback to commit/roll back the current scope";
+const TRANSACTION_CONTROL_REASON: &str = "transaction control is managed by MysqlService; use tx.with_transaction(...) for nested transactions (SAVEPOINT), or return Ok/Err from the callback to commit/roll back the current scope";
 
 fn assert_optional_rejection(result: MysqlResult<MysqlExecution>, reason: &str, sql: &str) {
-    if cfg!(feature = "ai-strict") {
+    if cfg!(brz_replay_enabled) {
         assert_eq!(
             result.unwrap_err(),
             MysqlError::InvalidQuery {
@@ -30,7 +30,7 @@ fn execute_accepts_dml_and_select_prefixes_with_whitespace_and_mixed_case() {
     ] {
         let (prepared, _) = prepare_execute_query(sql, (1_i64,), None, None).unwrap();
         assert_eq!(prepared, sql);
-        #[cfg(feature = "ai-strict")]
+        #[cfg(brz_replay_enabled)]
         check_transaction_execute(sql).unwrap();
     }
 }
@@ -54,7 +54,7 @@ fn execute_prefix_check_is_optional() {
         "INSERTED INTO tasks VALUES (1)",
     ] {
         let result = prepare_execute_query(sql, (), None, None);
-        if cfg!(feature = "ai-strict") {
+        if cfg!(brz_replay_enabled) {
             assert_eq!(
                 result.unwrap_err(),
                 MysqlError::InvalidQuery {
@@ -79,22 +79,17 @@ async fn service_execute_applies_the_optional_prefix_check() {
     for service in [&mysql, &routed] {
         let commit_reason = "MySQL uses autocommit by default; a separate COMMIT is not needed. Use with_transaction for explicit transactions";
         for (result, reason) in [
+            (service.execute("COMMIT", ()).await, commit_reason),
             (
-                service
-                    .execute(&brz_ctx::Context::default(), "COMMIT", ())
-                    .await,
+                Mysql::execute(service, " \nCoMmIt WORK;", ()).await,
                 commit_reason,
             ),
             (
-                Mysql::execute(service, &brz_ctx::Context::default(), " \nCoMmIt WORK;", ()).await,
-                commit_reason,
-            ),
-            (
-                Mysql::execute(service, &brz_ctx::Context::default(), "ROLLBACK", ()).await,
+                Mysql::execute(service, "ROLLBACK", ()).await,
                 STATEMENT_REASON,
             ),
         ] {
-            if cfg!(feature = "ai-strict") {
+            if cfg!(brz_replay_enabled) {
                 assert_eq!(
                     result.unwrap_err(),
                     MysqlError::InvalidQuery {
@@ -113,6 +108,7 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
     // An absent connection lets us distinguish query rejection from execution
     // without sending any SQL to a database.
     let mut transaction = MysqlTransactionService {
+        context: brz_ctx::Context::default(),
         inner: None,
         route: None,
         query_timeout: std::time::Duration::from_secs(1),
@@ -129,19 +125,14 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
     ] {
         assert!(
             matches!(
-                transaction
-                    .execute(&brz_ctx::Context::default(), sql, (1_i64,))
-                    .await,
+                transaction.execute(sql, (1_i64,)).await,
                 Err(MysqlError::Database { .. }),
             ),
             "{sql}"
         );
         assert!(
             matches!(
-                transaction
-                    .route(2)
-                    .execute(&brz_ctx::Context::default(), sql, (1_i64,))
-                    .await,
+                transaction.route(2).execute(sql, (1_i64,)).await,
                 Err(MysqlError::Database { .. }),
             ),
             "{sql}"
@@ -164,17 +155,12 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
         "release\tsavepoint scope",
     ] {
         assert_optional_rejection(
-            transaction
-                .execute(&brz_ctx::Context::default(), sql, ())
-                .await,
+            transaction.execute(sql, ()).await,
             TRANSACTION_CONTROL_REASON,
             sql,
         );
         assert_optional_rejection(
-            transaction
-                .route(2)
-                .execute(&brz_ctx::Context::default(), sql, ())
-                .await,
+            transaction.route(2).execute(sql, ()).await,
             TRANSACTION_CONTROL_REASON,
             sql,
         );
@@ -194,18 +180,9 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
         "COMMITTED",
         "更新 tasks",
     ] {
+        assert_optional_rejection(transaction.execute(sql, ()).await, STATEMENT_REASON, sql);
         assert_optional_rejection(
-            transaction
-                .execute(&brz_ctx::Context::default(), sql, ())
-                .await,
-            STATEMENT_REASON,
-            sql,
-        );
-        assert_optional_rejection(
-            transaction
-                .route(2)
-                .execute(&brz_ctx::Context::default(), sql, ())
-                .await,
+            transaction.route(2).execute(sql, ()).await,
             STATEMENT_REASON,
             sql,
         );
@@ -215,7 +192,7 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
 #[tokio::test]
 async fn autocommit_check_covers_service_and_transaction_execute_only_when_enabled() {
     fn check(result: MysqlResult<MysqlExecution>) {
-        if cfg!(feature = "ai-strict") {
+        if cfg!(brz_replay_enabled) {
             assert_eq!(
                 result.unwrap_err(),
                 MysqlError::InvalidQuery {
@@ -234,6 +211,7 @@ async fn autocommit_check_covers_service_and_transaction_execute_only_when_enabl
         .route(1);
     mysql.close().await;
     let mut transaction = MysqlTransactionService {
+        context: brz_ctx::Context::default(),
         inner: None,
         route: routed.routing.clone(),
         query_timeout: std::time::Duration::from_secs(1),
@@ -247,19 +225,10 @@ async fn autocommit_check_covers_service_and_transaction_execute_only_when_enabl
         "SET GLOBAL autocommit = 0",
     ] {
         for service in [&mysql, &routed] {
-            check(service.execute(&brz_ctx::Context::default(), sql, ()).await);
-            check(Mysql::execute(service, &brz_ctx::Context::default(), sql, ()).await);
+            check(service.execute(sql, ()).await);
+            check(Mysql::execute(service, sql, ()).await);
         }
-        check(
-            transaction
-                .execute(&brz_ctx::Context::default(), sql, ())
-                .await,
-        );
-        check(
-            transaction
-                .route(2)
-                .execute(&brz_ctx::Context::default(), sql, ())
-                .await,
-        );
+        check(transaction.execute(sql, ()).await);
+        check(transaction.route(2).execute(sql, ()).await);
     }
 }

@@ -19,10 +19,12 @@ impl<'parent> Savepoint<'parent> {
         let parent_depth = MySqlTransactionManager::get_transaction_depth(parent.inner()?);
         let inner = parent.inner.take();
         let query_timeout = parent.query_timeout;
+        let context = parent.context.clone();
         Ok(Self {
             parent,
             transaction: MysqlTransactionService {
                 inner,
+                context,
                 route,
                 query_timeout,
             },

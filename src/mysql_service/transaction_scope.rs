@@ -5,7 +5,7 @@ use crate::transaction::{inner::InnerTransaction, owned::ConfiguredTransaction};
 
 impl MysqlService {
     /// Runs one transaction, committing on Ok and rolling back on Err.
-    pub async fn with_transaction<T, F>(&self, ctx: &Context, operation: F) -> MysqlResult<T>
+    pub async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
     where
         T: Send,
         F: for<'transaction> AsyncFnOnce(
@@ -13,7 +13,7 @@ impl MysqlService {
             ) -> MysqlResult<T>
             + Send,
     {
-        self.with_transaction_options(ctx, MysqlTransactionOptions::default(), operation)
+        self.with_transaction_options(MysqlTransactionOptions::default(), operation)
             .await
     }
 
@@ -23,7 +23,23 @@ impl MysqlService {
     /// Nested savepoints retain this transaction's isolation.
     pub async fn with_transaction_options<T, F>(
         &self,
-        _ctx: &Context,
+        options: MysqlTransactionOptions,
+        operation: F,
+    ) -> MysqlResult<T>
+    where
+        T: Send,
+        F: for<'transaction> AsyncFnOnce(
+                &'transaction mut MysqlTransactionService,
+            ) -> MysqlResult<T>
+            + Send,
+    {
+        self.with_transaction_with_context(self.bound_context.as_ref(), options, operation)
+            .await
+    }
+
+    pub(super) async fn with_transaction_with_context<T, F>(
+        &self,
+        context: Option<&Context>,
         options: MysqlTransactionOptions,
         operation: F,
     ) -> MysqlResult<T>
@@ -46,6 +62,7 @@ impl MysqlService {
             };
             let mut transaction = MysqlTransactionService {
                 inner: Some(inner),
+                context: context.cloned().unwrap_or_default(),
                 route: self.routing.clone(),
                 query_timeout: self.query_timeout,
             };

@@ -58,38 +58,23 @@ async fn assert_statements_closed(pool: &MySqlPool) {
 }
 
 async fn exercise_queries(mysql: &MysqlService) {
-    mysql
-        .execute(&brz_ctx::Context::default(), "SELECT ?", (7_u64,))
-        .await
-        .unwrap();
+    mysql.execute("SELECT ?", (7_u64,)).await.unwrap();
     for value in 1..=5_u64 {
-        let row: u64 = mysql
-            .fetch_one(&brz_ctx::Context::default(), "SELECT ?", (value,))
-            .await
-            .unwrap();
+        let row: u64 = mysql.fetch_one("SELECT ?", (value,)).await.unwrap();
         assert_eq!(row, value);
         let row: Option<u64> = mysql
-            .fetch_optional(
-                &brz_ctx::Context::default(),
-                "SELECT ? FROM DUAL WHERE FALSE",
-                (value,),
-            )
+            .fetch_optional("SELECT ? FROM DUAL WHERE FALSE", (value,))
             .await
             .unwrap();
         assert_eq!(row, None);
         let literal: u64 = mysql
-            .fetch_one(
-                &brz_ctx::Context::default(),
-                format!("SELECT CAST({value} AS UNSIGNED)"),
-                (),
-            )
+            .fetch_one(format!("SELECT CAST({value} AS UNSIGNED)"), ())
             .await
             .unwrap();
         assert_eq!(literal, value);
         let placeholders = vec!["?"; value as usize].join(", ");
         let rows: Vec<u64> = mysql
             .fetch_all(
-                &brz_ctx::Context::default(),
                 format!("SELECT CAST(1 AS UNSIGNED) FROM DUAL WHERE 1 IN ({placeholders})"),
                 (1..=value).collect::<Vec<_>>(),
             )
@@ -97,11 +82,7 @@ async fn exercise_queries(mysql: &MysqlService) {
             .unwrap();
         assert_eq!(rows, [1]);
     }
-    let rows = mysql.fetch::<_, _, u64>(
-        &brz_ctx::Context::default(),
-        "SELECT ? UNION ALL SELECT ?",
-        (8_u64, 9_u64),
-    );
+    let rows = mysql.fetch::<_, _, u64>("SELECT ? UNION ALL SELECT ?", (8_u64, 9_u64));
     pin_mut!(rows);
     let mut values = Vec::new();
     while let Some(row) = rows.next().await {
@@ -150,33 +131,20 @@ async fn transactions_release_statements_on_commit_and_rollback() {
     let service =
         MysqlService::connect_lazy_read_write_with_options(&url, &url, options()).unwrap();
     service
-        .with_transaction(&brz_ctx::Context::default(), async |transaction| {
-            transaction
-                .execute(&brz_ctx::Context::default(), "SELECT ?", (7_u64,))
-                .await?;
+        .with_transaction(async |transaction| {
+            transaction.execute("SELECT ?", (7_u64,)).await?;
             for value in 1..=5_u64 {
-                let row: u64 = transaction
-                    .fetch_one(&brz_ctx::Context::default(), "SELECT ?", (value,))
-                    .await?;
+                let row: u64 = transaction.fetch_one("SELECT ?", (value,)).await?;
                 assert_eq!(row, value);
                 let row: Option<u64> = transaction
-                    .fetch_optional(
-                        &brz_ctx::Context::default(),
-                        "SELECT ? FROM DUAL WHERE FALSE",
-                        (value,),
-                    )
+                    .fetch_optional("SELECT ? FROM DUAL WHERE FALSE", (value,))
                     .await?;
                 assert_eq!(row, None);
-                let rows: Vec<u64> = transaction
-                    .fetch_all(&brz_ctx::Context::default(), "SELECT ?", (value,))
-                    .await?;
+                let rows: Vec<u64> = transaction.fetch_all("SELECT ?", (value,)).await?;
                 assert_eq!(rows, [value]);
             }
-            let rows = transaction.fetch::<_, _, u64>(
-                &brz_ctx::Context::default(),
-                "SELECT ? UNION ALL SELECT ?",
-                (8_u64, 9_u64),
-            );
+            let rows =
+                transaction.fetch::<_, _, u64>("SELECT ? UNION ALL SELECT ?", (8_u64, 9_u64));
             pin_mut!(rows);
             let mut values = Vec::new();
             while let Some(row) = rows.next().await {
@@ -189,10 +157,8 @@ async fn transactions_release_statements_on_commit_and_rollback() {
         .unwrap();
     assert_statements_closed(&service.master_pool).await;
     let outcome: MysqlResult<()> = service
-        .with_transaction(&brz_ctx::Context::default(), async |transaction| {
-            let row: u64 = transaction
-                .fetch_one(&brz_ctx::Context::default(), "SELECT ?", (10_u64,))
-                .await?;
+        .with_transaction(async |transaction| {
+            let row: u64 = transaction.fetch_one("SELECT ?", (10_u64,)).await?;
             assert_eq!(row, 10);
             Err(MysqlError::InvalidQuery {
                 reason: "force rollback".into(),

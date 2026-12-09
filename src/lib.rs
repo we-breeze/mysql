@@ -29,7 +29,7 @@ pub use arguments::{Json, MysqlArgs, MysqlRouteValue, MysqlValue, MysqlValueWrit
 pub use binary_column::BinaryColumn;
 pub use brz_mysql_derive::{FromMysqlCol, FromMysqlRow};
 pub use column::FromMysqlCol;
-pub use mysql_service::MysqlService;
+pub use mysql_service::{MysqlService, RequestMysql};
 pub use routed_transaction::{RoutedMysqlTransaction, RoutedMysqlTransactionScope};
 pub use routing::{MysqlRouteKey, MysqlRouteOutput, MysqlRouting};
 pub use row::{FromMysqlRow, FromMysqlValue, MysqlRow};

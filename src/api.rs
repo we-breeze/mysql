@@ -1,6 +1,5 @@
 //! Application-facing MySQL contract.
 
-use brz_ctx::Context;
 use std::future::Future;
 use std::time::Duration;
 
@@ -201,7 +200,6 @@ pub trait Mysql: Send + Sync {
     /// parameters. SQL with bound parameters uses the prepared-statement protocol.
     fn execute<S, A>(
         &self,
-        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Future<Output = MysqlResult<MysqlExecution>> + Send
@@ -216,7 +214,6 @@ pub trait Mysql: Send + Sync {
     /// prepared-statement protocol.
     fn fetch_optional<S, A, T>(
         &self,
-        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Future<Output = MysqlResult<Option<T>>> + Send
@@ -232,7 +229,6 @@ pub trait Mysql: Send + Sync {
     /// prepared-statement protocol.
     fn fetch_one<S, A, T>(
         &self,
-        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Future<Output = MysqlResult<T>> + Send
@@ -248,7 +244,6 @@ pub trait Mysql: Send + Sync {
     /// prepared-statement protocol.
     fn fetch<'service, S, A, T>(
         &'service self,
-        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Stream<Item = MysqlResult<T>> + Send + 'service
@@ -264,7 +259,6 @@ pub trait Mysql: Send + Sync {
     /// prepared-statement protocol.
     fn fetch_all<S, A, T>(
         &self,
-        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Future<Output = MysqlResult<Vec<T>>> + Send
@@ -275,7 +269,7 @@ pub trait Mysql: Send + Sync {
 
     /// Not declared `Send`: the returned future awaits the caller-supplied
     /// closure's future, which carries no `Send` bound of its own.
-    async fn with_transaction<T, F>(&self, ctx: &Context, operation: F) -> MysqlResult<T>
+    async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
     where
         T: Send,
         F: for<'transaction> AsyncFnOnce(&'transaction mut Self::Transaction) -> MysqlResult<T>
@@ -285,7 +279,6 @@ pub trait Mysql: Send + Sync {
     /// which do not provide options reject non-default values before the callback.
     async fn with_transaction_options<T, F>(
         &self,
-        ctx: &Context,
         options: MysqlTransactionOptions,
         operation: F,
     ) -> MysqlResult<T>
@@ -299,7 +292,7 @@ pub trait Mysql: Send + Sync {
                 reason: "this MySQL implementation does not support transaction options".into(),
             });
         }
-        self.with_transaction(ctx, operation).await
+        self.with_transaction(operation).await
     }
 }
 
@@ -309,15 +302,10 @@ pub trait MysqlTransaction: Send {
     /// Execute SQL directly using the text protocol when there are no bound
     /// parameters. SQL with bound parameters uses the prepared-statement protocol.
     ///
-    /// With `ai-strict`, accepts only INSERT, UPDATE, DELETE, REPLACE, or SELECT.
+    /// In a Replay build, accepts only INSERT, UPDATE, DELETE, REPLACE, or SELECT.
     /// Use [`MysqlNestedTransaction::with_transaction`] for nested SAVEPOINT scopes;
     /// return Ok/Err from the callback to complete the current scope.
-    async fn execute<S, A>(
-        &mut self,
-        ctx: &Context,
-        sql: S,
-        arguments: A,
-    ) -> MysqlResult<MysqlExecution>
+    async fn execute<S, A>(&mut self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send;
@@ -327,12 +315,7 @@ pub trait MysqlTransaction: Send {
     /// A single statement with no bound parameters or placeholders is sent
     /// directly using the text protocol. SQL with bound parameters uses the
     /// prepared-statement protocol.
-    async fn fetch_optional<S, A, T>(
-        &mut self,
-        ctx: &Context,
-        sql: S,
-        arguments: A,
-    ) -> MysqlResult<Option<T>>
+    async fn fetch_optional<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<Option<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -343,7 +326,7 @@ pub trait MysqlTransaction: Send {
     /// A single statement with no bound parameters or placeholders is sent
     /// directly using the text protocol. SQL with bound parameters uses the
     /// prepared-statement protocol.
-    async fn fetch_one<S, A, T>(&mut self, ctx: &Context, sql: S, arguments: A) -> MysqlResult<T>
+    async fn fetch_one<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<T>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -356,7 +339,6 @@ pub trait MysqlTransaction: Send {
     /// prepared-statement protocol.
     fn fetch<'transaction, S, A, T>(
         &'transaction mut self,
-        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Stream<Item = MysqlResult<T>> + Send + 'transaction
@@ -370,12 +352,7 @@ pub trait MysqlTransaction: Send {
     /// A single statement with no bound parameters or placeholders is sent
     /// directly using the text protocol. SQL with bound parameters uses the
     /// prepared-statement protocol.
-    async fn fetch_all<S, A, T>(
-        &mut self,
-        ctx: &Context,
-        sql: S,
-        arguments: A,
-    ) -> MysqlResult<Vec<T>>
+    async fn fetch_all<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -395,7 +372,6 @@ pub trait MysqlNestedTransaction: MysqlTransaction {
     /// The outer transaction remains open and owns the final commit.
     async fn with_transaction<'transaction, T, F>(
         &'transaction mut self,
-        ctx: &Context,
         operation: F,
     ) -> MysqlResult<T>
     where
@@ -419,23 +395,20 @@ mod tests {
     /// `Send` is not visible through the trait.
     fn execute_is_send<'a, M: Mysql>(
         mysql: &'a M,
-        ctx: &'a Context,
     ) -> impl Future<Output = MysqlResult<MysqlExecution>> + Send + 'a {
-        mysql.execute(ctx, "SELECT 1", ())
+        mysql.execute("SELECT 1", ())
     }
 
     fn fetch_optional_is_send<'a, M: Mysql>(
         mysql: &'a M,
-        ctx: &'a Context,
     ) -> impl Future<Output = MysqlResult<Option<MysqlRow>>> + Send + 'a {
-        mysql.fetch_optional(ctx, "SELECT 1", ())
+        mysql.fetch_optional("SELECT 1", ())
     }
 
     fn fetch_all_is_send<'a, M: Mysql>(
         mysql: &'a M,
-        ctx: &'a Context,
     ) -> impl Future<Output = MysqlResult<Vec<MysqlRow>>> + Send + 'a {
-        mysql.fetch_all(ctx, "SELECT 1", ())
+        mysql.fetch_all("SELECT 1", ())
     }
 
     #[test]

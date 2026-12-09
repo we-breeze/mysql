@@ -51,6 +51,7 @@ impl Subscriber for Capture {
 
 fn transaction() -> MysqlTransactionService {
     MysqlTransactionService {
+        context: brz_ctx::Context::default(),
         inner: None,
         route: None,
         query_timeout: Duration::from_secs(1),
@@ -91,22 +92,14 @@ async fn forwarded_custom_values_and_argument_containers_record_bound_values() {
     let _guard = tracing::dispatcher::set_default(&dispatch);
     let mut tx = transaction();
     assert!(
-        tx.execute(
-            &brz_ctx::Context::default(),
-            "SELECT ?, ?",
-            (Forward(17), "text")
-        )
-        .await
-        .is_err()
+        tx.execute("SELECT ?, ?", (Forward(17), "text"))
+            .await
+            .is_err()
     );
     assert!(
-        tx.execute(
-            &brz_ctx::Context::default(),
-            "SELECT ?",
-            CustomArgs(vec![Forward(23)])
-        )
-        .await
-        .is_err()
+        tx.execute("SELECT ?", CustomArgs(vec![Forward(23)]))
+            .await
+            .is_err()
     );
     let events = capture.0.lock().unwrap();
     assert_eq!(events.len(), 2);
@@ -122,31 +115,11 @@ async fn statements_emit_one_error_before_returning_or_yielding() {
     let mysql = MysqlService::connect_lazy("mysql://user:secret@127.0.0.1:1/test").unwrap();
     mysql.close().await;
     let sql = "SELECT ?";
-    assert!(
-        mysql
-            .execute(&brz_ctx::Context::default(), sql, (17,))
-            .await
-            .is_err()
-    );
-    assert!(
-        mysql
-            .fetch_optional::<_, _, i64>(&brz_ctx::Context::default(), sql, (17,))
-            .await
-            .is_err()
-    );
-    assert!(
-        mysql
-            .fetch_one::<_, _, i64>(&brz_ctx::Context::default(), sql, (17,))
-            .await
-            .is_err()
-    );
-    assert!(
-        mysql
-            .fetch_all::<_, _, i64>(&brz_ctx::Context::default(), sql, (17,))
-            .await
-            .is_err()
-    );
-    let rows = mysql.fetch::<_, _, i64>(&brz_ctx::Context::default(), sql, (17,));
+    assert!(mysql.execute(sql, (17,)).await.is_err());
+    assert!(mysql.fetch_optional::<_, _, i64>(sql, (17,)).await.is_err());
+    assert!(mysql.fetch_one::<_, _, i64>(sql, (17,)).await.is_err());
+    assert!(mysql.fetch_all::<_, _, i64>(sql, (17,)).await.is_err());
+    let rows = mysql.fetch::<_, _, i64>(sql, (17,));
     pin_mut!(rows);
     assert!(rows.next().await.unwrap().is_err());
     // Consumers may stop at the first error; it must already have been logged.
@@ -173,58 +146,31 @@ async fn transaction_views_keep_original_sql_and_log_errors_once() {
     let dispatch = tracing::Dispatch::new(capture.clone());
     let _guard = tracing::dispatcher::set_default(&dispatch);
     let mut tx = transaction();
+    assert!(tx.execute("UPDATE items SET id=?", (23,)).await.is_err());
     assert!(
-        tx.execute(&brz_ctx::Context::default(), "UPDATE items SET id=?", (23,))
+        tx.fetch_optional::<_, _, i64>("SELECT ?", (23,))
             .await
             .is_err()
     );
-    assert!(
-        tx.fetch_optional::<_, _, i64>(&brz_ctx::Context::default(), "SELECT ?", (23,))
-            .await
-            .is_err()
-    );
-    assert!(
-        tx.fetch_one::<_, _, i64>(&brz_ctx::Context::default(), "SELECT ?", (23,))
-            .await
-            .is_err()
-    );
-    assert!(
-        tx.fetch_all::<_, _, i64>(&brz_ctx::Context::default(), "SELECT ?", (23,))
-            .await
-            .is_err()
-    );
+    assert!(tx.fetch_one::<_, _, i64>("SELECT ?", (23,)).await.is_err());
+    assert!(tx.fetch_all::<_, _, i64>("SELECT ?", (23,)).await.is_err());
     {
-        let rows = tx.fetch::<_, _, i64>(&brz_ctx::Context::default(), "SELECT ?", (23,));
+        let rows = tx.fetch::<_, _, i64>("SELECT ?", (23,));
         pin_mut!(rows);
         assert!(rows.next().await.unwrap().is_err());
     }
     let sql = "SELECT id FROM {{items}} WHERE id=?";
     let mut routed = tx.route(7_u64);
+    assert!(routed.execute(sql, (23,)).await.is_err());
     assert!(
         routed
-            .execute(&brz_ctx::Context::default(), sql, (23,))
+            .fetch_optional::<_, _, i64>(sql, (23,))
             .await
             .is_err()
     );
-    assert!(
-        routed
-            .fetch_optional::<_, _, i64>(&brz_ctx::Context::default(), sql, (23,))
-            .await
-            .is_err()
-    );
-    assert!(
-        routed
-            .fetch_one::<_, _, i64>(&brz_ctx::Context::default(), sql, (23,))
-            .await
-            .is_err()
-    );
-    assert!(
-        routed
-            .fetch_all::<_, _, i64>(&brz_ctx::Context::default(), sql, (23,))
-            .await
-            .is_err()
-    );
-    let rows = routed.fetch::<_, _, i64>(&brz_ctx::Context::default(), sql, (23,));
+    assert!(routed.fetch_one::<_, _, i64>(sql, (23,)).await.is_err());
+    assert!(routed.fetch_all::<_, _, i64>(sql, (23,)).await.is_err());
+    let rows = routed.fetch::<_, _, i64>(sql, (23,));
     pin_mut!(rows);
     assert!(rows.next().await.unwrap().is_err());
     let events = capture.0.lock().unwrap();
@@ -244,12 +190,7 @@ async fn outer_transaction_failures_do_not_add_error_events() {
     let _guard = tracing::dispatcher::set_default(&dispatch);
     let mysql = MysqlService::connect_lazy("mysql://user:secret@127.0.0.1:1/test").unwrap();
     mysql.close().await;
-    assert!(
-        mysql
-            .with_transaction(&brz_ctx::Context::default(), async |_| Ok(()))
-            .await
-            .is_err()
-    );
+    assert!(mysql.with_transaction(async |_| Ok(())).await.is_err());
     assert!(capture.0.lock().unwrap().is_empty());
 }
 
@@ -345,12 +286,7 @@ async fn formatting_failure_does_not_change_the_query_result() {
     let _guard = tracing::dispatcher::set_default(&dispatch);
     let mut tx = transaction();
     assert!(matches!(
-        tx.execute(
-            &brz_ctx::Context::default(),
-            "SELECT ? FROM {{missing}}",
-            (BadFormat,)
-        )
-        .await,
+        tx.execute("SELECT ? FROM {{missing}}", (BadFormat,)).await,
         Err(MysqlError::InvalidQuery { .. })
     ));
     let events = capture.0.lock().unwrap();
@@ -374,18 +310,14 @@ async fn database_decode_and_timeout_errors_are_logged_but_success_and_missing_o
     let dispatch = tracing::Dispatch::new(capture.clone());
     let _guard = tracing::dispatcher::set_default(&dispatch);
     let row: Option<i64> = mysql
-        .fetch_optional(
-            &brz_ctx::Context::default(),
-            "SELECT ? FROM DUAL WHERE FALSE",
-            (7_i64,),
-        )
+        .fetch_optional("SELECT ? FROM DUAL WHERE FALSE", (7_i64,))
         .await
         .unwrap();
     assert_eq!(row, None);
     assert!(capture.0.lock().unwrap().is_empty());
     let result: MysqlResult<()> = mysql
-        .with_transaction(&brz_ctx::Context::default(), async |tx| {
-            tx.fetch_one::<_, _, i64>(&brz_ctx::Context::default(), "SELECT ? FROM", (71_i64,))
+        .with_transaction(async |tx| {
+            tx.fetch_one::<_, _, i64>("SELECT ? FROM", (71_i64,))
                 .await?;
             Ok(())
         })
@@ -397,24 +329,18 @@ async fn database_decode_and_timeout_errors_are_logged_but_success_and_missing_o
         "the outer transaction must not duplicate the error"
     );
     assert!(matches!(
-        mysql
-            .fetch_one::<_, _, i64>(&brz_ctx::Context::default(), "SELECT 'text'", ())
-            .await,
+        mysql.fetch_one::<_, _, i64>("SELECT 'text'", ()).await,
         Err(MysqlError::Decode { .. })
     ));
     assert_eq!(
         mysql
-            .fetch_one::<_, _, i64>(
-                &brz_ctx::Context::default(),
-                "SELECT ? FROM DUAL WHERE FALSE",
-                (8_i64,)
-            )
+            .fetch_one::<_, _, i64>("SELECT ? FROM DUAL WHERE FALSE", (8_i64,))
             .await,
         Err(MysqlError::RowNotFound)
     );
     assert_eq!(
         mysql
-            .fetch_all::<_, _, i64>(&brz_ctx::Context::default(), "SELECT SLEEP(?)", (1_i64,))
+            .fetch_all::<_, _, i64>("SELECT SLEEP(?)", (1_i64,))
             .await,
         Err(MysqlError::QueryTimedOut)
     );

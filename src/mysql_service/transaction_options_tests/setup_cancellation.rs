@@ -128,14 +128,10 @@ async fn cancellation_and_begin_error_discard_a_connection_with_unconsumed_isola
         let callback_called = called.clone();
         let operation = tokio::spawn(async move {
             service
-                .with_transaction_options(
-                    &brz_ctx::Context::default(),
-                    read_committed(),
-                    async |_| {
-                        callback_called.store(true, Ordering::SeqCst);
-                        MysqlResult::Ok(())
-                    },
-                )
+                .with_transaction_options(read_committed(), async |_| {
+                    callback_called.store(true, Ordering::SeqCst);
+                    MysqlResult::Ok(())
+                })
                 .await
         });
         let old = tokio::time::timeout(Duration::from_secs(5), received)
@@ -152,20 +148,13 @@ async fn cancellation_and_begin_error_discard_a_connection_with_unconsumed_isola
             assert_eq!(error.database_code(), Some(1064));
         }
         assert!(!called.load(Ordering::SeqCst));
-        let next: u64 = mysql
-            .fetch_one(&brz_ctx::Context::default(), "SELECT CONNECTION_ID()", ())
-            .await
-            .unwrap();
+        let next: u64 = mysql.fetch_one("SELECT CONNECTION_ID()", ()).await.unwrap();
         assert_ne!(
             old, next,
             "a pending next-transaction setting cannot return to the pool"
         );
         let default: String = mysql
-            .fetch_one(
-                &brz_ctx::Context::default(),
-                "SELECT @@session.transaction_isolation",
-                (),
-            )
+            .fetch_one("SELECT @@session.transaction_isolation", ())
             .await
             .unwrap();
         assert_eq!(default, "REPEATABLE-READ");

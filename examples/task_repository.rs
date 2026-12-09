@@ -83,7 +83,6 @@ impl TaskRepository {
         // First-argument routing; uid is still bound to the first SQL placeholder.
         self.mysql
             .fetch_optional(
-                &brz_ctx::Context::default(),
                 "SELECT id, title FROM {{tasks}} WHERE user_id = ? AND id = ?",
                 (uid, task_id),
             )
@@ -93,11 +92,7 @@ impl TaskRepository {
     async fn find_by_task_id(&self, task_id: u64) -> MysqlResult<Option<Task>> {
         self.mysql
             .route(ByTaskId(task_id))
-            .fetch_optional(
-                &brz_ctx::Context::default(),
-                "SELECT id, title FROM {{tasks}} WHERE id = ?",
-                (task_id,),
-            )
+            .fetch_optional("SELECT id, title FROM {{tasks}} WHERE id = ?", (task_id,))
             .await
     }
 
@@ -105,7 +100,6 @@ impl TaskRepository {
         self.mysql
             .route(ByUserId(uid))
             .execute(
-                &brz_ctx::Context::default(),
                 "UPDATE {{tasks}} SET title = ? WHERE id = ?",
                 (title, task_id),
             )
@@ -116,11 +110,10 @@ impl TaskRepository {
     async fn rename_atomically(&self, changes: &[(u64, u64, String)]) -> MysqlResult<()> {
         // One database: a transaction may update multiple physical tables.
         self.mysql
-            .with_transaction(&brz_ctx::Context::default(), async |tx| {
+            .with_transaction(async |tx| {
                 for (uid, task_id, title) in changes {
                     tx.route(ByUserId(*uid))
                         .execute(
-                            &brz_ctx::Context::default(),
                             "UPDATE {{tasks}} SET title = ? WHERE id = ?",
                             (title.as_str(), *task_id),
                         )

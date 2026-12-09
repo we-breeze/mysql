@@ -22,8 +22,6 @@ See [Migration](#migration) when upgrading from `v0.0.1`.
 
 ## Typed queries
 
-Every command takes a `&brz_ctx::Context` before its SQL or transaction arguments. Pass the request or task context when available and `&brz_ctx::Context::default()` for an independent call.
-
 ```rust
 use brz_mysql::{FromMysqlRow, Json, MysqlService};
 use serde::{Deserialize, Serialize};
@@ -43,18 +41,18 @@ struct Task {
 
 let mysql = MysqlService::connect(database_url).await?;
 
-let task_count: i64 = mysql.fetch_one(&brz_ctx::Context::default(), "SELECT COUNT(*) FROM tasks", ()).await?;
+let task_count: i64 = mysql.fetch_one("SELECT COUNT(*) FROM tasks", ()).await?;
 
 let task: Task = mysql
     .fetch_one(
-        &brz_ctx::Context::default(), "SELECT id, title, config, deleted_at FROM tasks WHERE id = ?",
+        "SELECT id, title, config, deleted_at FROM tasks WHERE id = ?",
         (task_id,),
     )
     .await?;
 
 mysql
     .execute(
-        &brz_ctx::Context::default(), "UPDATE tasks SET title = ? WHERE id = ?",
+        "UPDATE tasks SET title = ? WHERE id = ?",
         ("new title", task_id),
     )
     .await?;
@@ -151,7 +149,7 @@ use brz_mysql::{BinaryColumn, Mysql, MysqlResult};
 
 async fn load_binary(mysql: &impl Mysql, id: i64) -> MysqlResult<Option<BinaryColumn>> {
     mysql.fetch_optional(
-        &brz_ctx::Context::default(), "SELECT binary_data FROM skill_binaries WHERE kind_id = ? LIMIT 1",
+        "SELECT binary_data FROM skill_binaries WHERE kind_id = ? LIMIT 1",
         (id,),
     ).await
 }
@@ -222,11 +220,11 @@ position, including results with repeated column names.
 
 ## Optional AI strict checks
 
-The `ai-strict` Cargo feature is disabled by default. Enable it to apply
-standard usage checks:
+A Replay build enables statement and transaction checks. Set the managed
+socket path when compiling.
 
-```toml
-brz-mysql = { version = "=0.0.22", features = ["ai-strict"] }
+```sh
+BRZ_REPLAY_TIMER_SOCKET=/traffic-e2e/replay/timer.sock cargo build
 ```
 
 Both pooled and transaction `execute` accept SQL whose first keyword is `insert`,
@@ -254,14 +252,14 @@ enforce SELECT-only queries.
 Calls through `Mysql`, routed service handles, and transaction views use the same
 statement whitelist. Inside transactions, manual `COMMIT`, `ROLLBACK`, `BEGIN`,
 `START TRANSACTION`, `SAVEPOINT`, `RELEASE SAVEPOINT`, and `ROLLBACK TO [SAVEPOINT]`
-return an error directing callers to `tx.with_transaction(ctx, ...)` for nested
+return an error directing callers to `tx.with_transaction(...)` for nested
 transactions. Return `Ok`/`Err` from the callback to commit/roll back the current
 scope. These checks also apply inside nested and routed transactions; automatic
 SAVEPOINT management still works. Transaction fetch queries allow `FOR UPDATE`.
 
 This is a simple prefix check: it does not parse SQL, skip comments, or inspect
 later statements. A leading comment or `WITH` does not match an allowed prefix.
-Without `ai-strict`, none of these checks run.
+In an ordinary build, none of these checks run.
 
 ## Transactions
 
@@ -269,17 +267,17 @@ Without `ai-strict`, none of these checks run.
 use brz_mysql::MysqlTransaction;
 
 let task: Task = mysql
-    .with_transaction(&brz_ctx::Context::default(), async |transaction| {
+    .with_transaction(async |transaction| {
         transaction
             .execute(
-                &brz_ctx::Context::default(), "UPDATE tasks SET title = ? WHERE id = ?",
+                "UPDATE tasks SET title = ? WHERE id = ?",
                 ("new title", task_id),
             )
             .await?;
 
         transaction
             .fetch_one(
-                &brz_ctx::Context::default(), "SELECT id, title, config, deleted_at FROM tasks WHERE id = ?",
+                "SELECT id, title, config, deleted_at FROM tasks WHERE id = ?",
                 (task_id,),
             )
             .await
@@ -352,14 +350,14 @@ available as aliases. Generic code requiring nesting can add a
 `with_transaction` method.
 
 
-`execute` 没有绑定参数时使用文本协议；未开启 `ai-strict` 时支持手动执行
-`SAVEPOINT`、`RELEASE SAVEPOINT` 和 `ROLLBACK TO SAVEPOINT`。开启 `ai-strict`
-后请使用 `tx.with_transaction(ctx, ...)` 创建嵌套事务。有绑定参数时继续使用预处理协议。
+`execute` 没有绑定参数时使用文本协议；普通构建中支持手动执行
+`SAVEPOINT`、`RELEASE SAVEPOINT` 和 `ROLLBACK TO SAVEPOINT`。Replay 构建中
+后请使用 `tx.with_transaction(...)` 创建嵌套事务。有绑定参数时继续使用预处理协议。
 此规则同时适用于连接池和事务句柄，并保留路由、超时和指标行为。
 
 `execute` uses the text protocol for statements without bound arguments.
-Without `ai-strict`, this includes manual `SAVEPOINT`, `RELEASE SAVEPOINT`, and
-`ROLLBACK TO SAVEPOINT`. With `ai-strict`, use `tx.with_transaction(ctx, ...)` for
+In an ordinary build, this includes manual `SAVEPOINT`, `RELEASE SAVEPOINT`, and
+`ROLLBACK TO SAVEPOINT`. In a Replay build, use `tx.with_transaction(...)` for
 nested transactions. Statements with bound arguments keep using prepared
 statements. This applies to pooled and transaction handles while preserving
 routing, timeouts, and metrics.
@@ -375,7 +373,7 @@ dropped; creating a stream without polling it does not acquire a connection.
 use futures_util::{StreamExt, pin_mut};
 
 let tasks = mysql.fetch::<_, _, Task>(
-    &brz_ctx::Context::default(), "SELECT id, title, config, deleted_at FROM tasks WHERE id >= ? ORDER BY id",
+    "SELECT id, title, config, deleted_at FROM tasks WHERE id >= ? ORDER BY id",
     (first_id,),
 );
 pin_mut!(tasks);
@@ -462,15 +460,15 @@ let tasks = mysql.with_route(TaskRouting { shard_count: 1024 });
 
 // The same number has different meanings and selects different tables.
 tasks.route(ByTaskId(509)).execute(
-    &brz_ctx::Context::default(), "DELETE FROM {{tasks}} WHERE id = ?", (509_u64,),
+    "DELETE FROM {{tasks}} WHERE id = ?", (509_u64,),
 ).await?; // tasks, for the example's legacy task ID rule
 
 tasks.route(ByUserId(509)).execute(
-    &brz_ctx::Context::default(), "DELETE FROM {{tasks}} WHERE user_id = ?", (509_u64,),
+    "DELETE FROM {{tasks}} WHERE user_id = ?", (509_u64,),
 ).await?; // tasks_0509
 
 // No explicit key: the first argument selects the table and remains bound to ?.
-tasks.execute(&brz_ctx::Context::default(), "DELETE FROM {{tasks}} WHERE user_id = ?", (509_u64,)).await?;
+tasks.execute("DELETE FROM {{tasks}} WHERE user_id = ?", (509_u64,)).await?;
 ```
 
 `MysqlRouteKey` is an empty marker trait, automatically implemented for every
@@ -553,17 +551,17 @@ argument, or an explicit key from `transaction.route(key)`:
 ```rust
 use brz_mysql::MysqlTransaction;
 
-tasks.with_transaction(&brz_ctx::Context::default(), async |transaction| {
+tasks.with_transaction(async |transaction| {
     transaction.execute(
-        &brz_ctx::Context::default(), "DELETE FROM {{subtasks}} WHERE user_id = ? AND task_id = ?",
+        "DELETE FROM {{subtasks}} WHERE user_id = ? AND task_id = ?",
         (uid, task_id),
     ).await?;
     transaction.route(other_uid).execute(
-        &brz_ctx::Context::default(), "UPDATE {{tasks}} SET title = ? WHERE id = ?",
+        "UPDATE {{tasks}} SET title = ? WHERE id = ?",
         (title, other_task_id),
     ).await?;
     // Plain statements use the same connection and bypass the routing policy.
-    transaction.execute(&brz_ctx::Context::default(), "UPDATE users SET is_active = ? WHERE id = ?", (true, uid)).await?;
+    transaction.execute("UPDATE users SET is_active = ? WHERE id = ?", (true, uid)).await?;
     Ok(())
 }).await?;
 ```

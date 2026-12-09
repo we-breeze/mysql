@@ -23,7 +23,9 @@ jobs:
       - run: cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
       - run: cargo clippy --workspace --locked --all-targets --no-default-features -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo test --workspace --locked --features ai-strict,metrics,slow-log
+      - run: cargo test --workspace --locked --features metrics,slow-log
+        env:
+          BRZ_REPLAY_TIMER_SOCKET: /traffic-e2e/replay/timer.sock
       - run: cargo test --workspace --locked --no-default-features
       - run: cargo test --workspace --locked --release
       - name: Test against MySQL 5.7
