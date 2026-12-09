@@ -1,6 +1,7 @@
 //! SQLx-backed implementation of the public MySQL contract.
 mod transaction_scope;
 
+use brz_ctx::Context;
 use std::{borrow::Cow, future::Future, str::FromStr};
 
 use async_stream::stream;
@@ -228,7 +229,12 @@ impl MysqlService {
 
     /// Execute SQL directly using the text protocol when there are no bound
     /// parameters. SQL with bound parameters uses the prepared-statement protocol.
-    pub async fn execute<S, A>(&self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
+    pub async fn execute<S, A>(
+        &self,
+        _ctx: &Context,
+        sql: S,
+        arguments: A,
+    ) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -254,7 +260,12 @@ impl MysqlService {
     /// A single statement with no bound parameters or placeholders is sent
     /// directly using the text protocol. SQL with bound parameters uses the
     /// prepared-statement protocol.
-    pub async fn fetch_optional<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<Option<T>>
+    pub async fn fetch_optional<S, A, T>(
+        &self,
+        _ctx: &Context,
+        sql: S,
+        arguments: A,
+    ) -> MysqlResult<Option<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -287,7 +298,7 @@ impl MysqlService {
     /// A single statement with no bound parameters or placeholders is sent
     /// directly using the text protocol. SQL with bound parameters uses the
     /// prepared-statement protocol.
-    pub async fn fetch_one<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<T>
+    pub async fn fetch_one<S, A, T>(&self, _ctx: &Context, sql: S, arguments: A) -> MysqlResult<T>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -323,6 +334,7 @@ impl MysqlService {
     /// prepared-statement protocol.
     pub fn fetch<'service, S, A, T>(
         &'service self,
+        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Stream<Item = MysqlResult<T>> + Send + 'service
@@ -331,11 +343,12 @@ impl MysqlService {
         A: MysqlArgs + Send + 'service,
         T: FromMysqlRow + Send + 'service,
     {
-        self.fetch_with_operation(sql, arguments, "fetch")
+        self.fetch_with_operation(ctx, sql, arguments, "fetch")
     }
 
     fn fetch_with_operation<'service, S, A, T>(
         &'service self,
+        _ctx: &Context,
         sql: S,
         arguments: A,
         operation: &'static str,
@@ -392,13 +405,18 @@ impl MysqlService {
     /// A single statement with no bound parameters or placeholders is sent
     /// directly using the text protocol. SQL with bound parameters uses the
     /// prepared-statement protocol.
-    pub async fn fetch_all<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<Vec<T>>
+    pub async fn fetch_all<S, A, T>(
+        &self,
+        ctx: &Context,
+        sql: S,
+        arguments: A,
+    ) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        let rows = self.fetch_with_operation(sql, arguments, "fetch_all");
+        let rows = self.fetch_with_operation(ctx, sql, arguments, "fetch_all");
         pin_mut!(rows);
         let mut values = Vec::new();
         while let Some(row) = rows.next().await {
@@ -407,7 +425,7 @@ impl MysqlService {
         Ok(values)
     }
 
-    pub async fn ping(&self) -> MysqlResult<()> {
+    pub async fn ping(&self, _ctx: &Context) -> MysqlResult<()> {
         run_with_timeout(self.query_timeout, async move {
             sqlx::query("SELECT 1")
                 .execute(&self.master_pool)
@@ -459,32 +477,43 @@ impl Mysql for MysqlService {
     fn route<K: MysqlRouteKey>(&self, key: K) -> Self {
         MysqlService::route(self, key)
     }
-    async fn execute<S, A>(&self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
+    async fn execute<S, A>(
+        &self,
+        ctx: &Context,
+        sql: S,
+        arguments: A,
+    ) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
     {
-        MysqlService::execute(self, sql, arguments).await
+        MysqlService::execute(self, ctx, sql, arguments).await
     }
-    async fn fetch_optional<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<Option<T>>
+    async fn fetch_optional<S, A, T>(
+        &self,
+        ctx: &Context,
+        sql: S,
+        arguments: A,
+    ) -> MysqlResult<Option<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        MysqlService::fetch_optional(self, sql, arguments).await
+        MysqlService::fetch_optional(self, ctx, sql, arguments).await
     }
-    async fn fetch_one<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<T>
+    async fn fetch_one<S, A, T>(&self, ctx: &Context, sql: S, arguments: A) -> MysqlResult<T>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        MysqlService::fetch_one(self, sql, arguments).await
+        MysqlService::fetch_one(self, ctx, sql, arguments).await
     }
 
     fn fetch<'service, S, A, T>(
         &'service self,
+        ctx: &Context,
         sql: S,
         arguments: A,
     ) -> impl Stream<Item = MysqlResult<T>> + Send + 'service
@@ -493,28 +522,29 @@ impl Mysql for MysqlService {
         A: MysqlArgs + Send + 'service,
         T: FromMysqlRow + Send + 'service,
     {
-        MysqlService::fetch(self, sql, arguments)
+        MysqlService::fetch(self, ctx, sql, arguments)
     }
-    async fn fetch_all<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<Vec<T>>
+    async fn fetch_all<S, A, T>(&self, ctx: &Context, sql: S, arguments: A) -> MysqlResult<Vec<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        MysqlService::fetch_all(self, sql, arguments).await
+        MysqlService::fetch_all(self, ctx, sql, arguments).await
     }
 
-    async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
+    async fn with_transaction<T, F>(&self, ctx: &Context, operation: F) -> MysqlResult<T>
     where
         T: Send,
         F: for<'transaction> AsyncFnOnce(&'transaction mut Self::Transaction) -> MysqlResult<T>
             + Send,
     {
-        MysqlService::with_transaction(self, operation).await
+        MysqlService::with_transaction(self, ctx, operation).await
     }
 
     async fn with_transaction_options<T, F>(
         &self,
+        ctx: &Context,
         options: crate::MysqlTransactionOptions,
         operation: F,
     ) -> MysqlResult<T>
@@ -523,7 +553,7 @@ impl Mysql for MysqlService {
         F: for<'transaction> AsyncFnOnce(&'transaction mut Self::Transaction) -> MysqlResult<T>
             + Send,
     {
-        MysqlService::with_transaction_options(self, options, operation).await
+        MysqlService::with_transaction_options(self, ctx, options, operation).await
     }
 }
 
@@ -580,7 +610,7 @@ pub(crate) fn check_transaction_execute(sql: &str) -> MysqlResult<()> {
     .any(|control| keyword.eq_ignore_ascii_case(control))
     {
         return Err(crate::routing::invalid(
-            "transaction control is managed by MysqlService; use tx.with_transaction(...) for nested transactions (SAVEPOINT), or return Ok/Err from the callback to commit/roll back the current scope",
+            "transaction control is managed by MysqlService; use tx.with_transaction(ctx, ...) for nested transactions (SAVEPOINT), or return Ok/Err from the callback to commit/roll back the current scope",
         ));
     }
     check_execute_statement(sql)

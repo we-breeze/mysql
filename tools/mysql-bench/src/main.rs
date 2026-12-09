@@ -39,7 +39,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let service = service.clone();
         tasks.spawn(async move {
             let started = Instant::now();
-            let result = service.fetch_one::<_, _, One>("SELECT 1 AS one", ()).await;
+            let result = service
+                .fetch_one::<_, _, One>(&brz_ctx::Context::default(), "SELECT 1 AS one", ())
+                .await;
             drop(permit);
             let result = result.map(|row| row.one);
             (started.elapsed(), result)

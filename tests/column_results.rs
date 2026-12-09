@@ -18,7 +18,10 @@ async fn scalar<T: FromMysqlCol + Send + std::fmt::Debug + PartialEq>(
     sql: &str,
     expected: T,
 ) {
-    let actual: Option<T> = mysql.fetch_optional(sql, ()).await.unwrap();
+    let actual: Option<T> = mysql
+        .fetch_optional(&brz_ctx::Context::default(), sql, ())
+        .await
+        .unwrap();
     assert_eq!(actual, Some(expected), "{sql}");
 }
 
@@ -77,9 +80,10 @@ async fn common_columns_are_direct_scalar_results() {
         "12.3400".parse::<sqlx::types::BigDecimal>().unwrap(),
     )
     .await;
-    mysql.execute("CREATE TABLE IF NOT EXISTS brz_mysql_scalar_types (id INT PRIMARY KEY, flag BOOLEAN, single_value FLOAT, double_value DOUBLE)", ()).await.unwrap();
+    mysql.execute(&brz_ctx::Context::default(), "CREATE TABLE IF NOT EXISTS brz_mysql_scalar_types (id INT PRIMARY KEY, flag BOOLEAN, single_value FLOAT, double_value DOUBLE)", ()).await.unwrap();
     mysql
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO brz_mysql_scalar_types VALUES (1, TRUE, 1.25, 2.5)",
             (),
         )
@@ -117,13 +121,17 @@ async fn tuples_decode_positions_even_when_column_names_repeat() {
     let Some(mysql) = service().await else { return };
     let row: Option<(i64, String, Option<NaiveDateTime>)> = mysql
         .fetch_optional(
+            &brz_ctx::Context::default(),
             "SELECT CAST(1 AS SIGNED) AS same, 'two' AS same, CAST(NULL AS DATETIME) AS same",
             (),
         )
         .await
         .unwrap();
     assert_eq!(row, Some((1, "two".into(), None)));
-    let single: (i64,) = mysql.fetch_one("SELECT 7", ()).await.unwrap();
+    let single: (i64,) = mysql
+        .fetch_one(&brz_ctx::Context::default(), "SELECT 7", ())
+        .await
+        .unwrap();
     assert_eq!(single, (7,));
     type SixteenColumns = (
         i64,
@@ -144,7 +152,11 @@ async fn tuples_decode_positions_even_when_column_names_repeat() {
         i64,
     );
     let (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p): SixteenColumns = mysql
-        .fetch_one("SELECT 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT 1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -152,7 +164,11 @@ async fn tuples_decode_positions_even_when_column_names_repeat() {
         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     );
     let raw: MysqlRow = mysql
-        .fetch_one("SELECT 11 AS same, 22 AS same", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT 11 AS same, 22 AS same",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(raw.get_at::<i64>(0).unwrap(), 11);
@@ -168,24 +184,38 @@ async fn tuples_decode_positions_even_when_column_names_repeat() {
 async fn null_absence_column_count_and_decode_errors_remain_distinct() {
     let Some(mysql) = service().await else { return };
     let absent: Option<i64> = mysql
-        .fetch_optional("SELECT 1 FROM DUAL WHERE FALSE", ())
+        .fetch_optional(
+            &brz_ctx::Context::default(),
+            "SELECT 1 FROM DUAL WHERE FALSE",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(absent, None);
-    let null: Option<Option<i64>> = mysql.fetch_optional("SELECT NULL", ()).await.unwrap();
+    let null: Option<Option<i64>> = mysql
+        .fetch_optional(&brz_ctx::Context::default(), "SELECT NULL", ())
+        .await
+        .unwrap();
     assert_eq!(null, Some(None));
-    let value: Option<Option<i64>> = mysql.fetch_optional("SELECT 42", ()).await.unwrap();
+    let value: Option<Option<i64>> = mysql
+        .fetch_optional(&brz_ctx::Context::default(), "SELECT 42", ())
+        .await
+        .unwrap();
     assert_eq!(value, Some(Some(42)));
     assert_eq!(
         mysql
-            .fetch_one::<_, _, i64>("SELECT 1 FROM DUAL WHERE FALSE", ())
+            .fetch_one::<_, _, i64>(
+                &brz_ctx::Context::default(),
+                "SELECT 1 FROM DUAL WHERE FALSE",
+                ()
+            )
             .await
             .unwrap_err(),
         MysqlError::RowNotFound
     );
     assert_eq!(
         mysql
-            .fetch_optional::<_, _, i64>("SELECT NULL AS owner", ())
+            .fetch_optional::<_, _, i64>(&brz_ctx::Context::default(), "SELECT NULL AS owner", ())
             .await
             .unwrap_err(),
         MysqlError::UnexpectedNull {
@@ -194,7 +224,7 @@ async fn null_absence_column_count_and_decode_errors_remain_distinct() {
     );
     assert_eq!(
         mysql
-            .fetch_one::<_, _, i64>("SELECT 1, 2", ())
+            .fetch_one::<_, _, i64>(&brz_ctx::Context::default(), "SELECT 1, 2", ())
             .await
             .unwrap_err(),
         MysqlError::ColumnCount {
@@ -205,7 +235,7 @@ async fn null_absence_column_count_and_decode_errors_remain_distinct() {
     for (sql, actual) in [("SELECT 1", 1), ("SELECT 1,2,3", 3)] {
         assert_eq!(
             mysql
-                .fetch_one::<_, _, (i64, i64)>(sql, ())
+                .fetch_one::<_, _, (i64, i64)>(&brz_ctx::Context::default(), sql, ())
                 .await
                 .unwrap_err(),
             MysqlError::ColumnCount {
@@ -216,14 +246,18 @@ async fn null_absence_column_count_and_decode_errors_remain_distinct() {
     }
     assert!(matches!(
         mysql
-            .fetch_one::<_, _, i64>("SELECT 'not an integer'", ())
+            .fetch_one::<_, _, i64>(&brz_ctx::Context::default(), "SELECT 'not an integer'", ())
             .await
             .unwrap_err(),
         MysqlError::Decode { .. }
     ));
     assert!(matches!(
         mysql
-            .fetch_one::<_, _, u8>("SELECT CAST(256 AS UNSIGNED)", ())
+            .fetch_one::<_, _, u8>(
+                &brz_ctx::Context::default(),
+                "SELECT CAST(256 AS UNSIGNED)",
+                ()
+            )
             .await
             .unwrap_err(),
         MysqlError::Decode { .. }
@@ -264,17 +298,29 @@ async fn json_deserializes_directly_into_scalars_tuple_elements_and_business_fie
     };
     let json = r#"{"enabled":true,"labels":["中文"]}"#;
     let settings: Option<Settings> = mysql
-        .fetch_optional("SELECT CAST(? AS JSON)", (json,))
+        .fetch_optional(
+            &brz_ctx::Context::default(),
+            "SELECT CAST(? AS JSON)",
+            (json,),
+        )
         .await
         .unwrap();
     assert_eq!(settings, Some(expected()));
     let tuple: (i64, Settings) = mysql
-        .fetch_one("SELECT 1 AS same, CAST(? AS JSON) AS same", (json,))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT 1 AS same, CAST(? AS JSON) AS same",
+            (json,),
+        )
         .await
         .unwrap();
     assert_eq!(tuple, (1, expected()));
     let user: Option<User> = mysql
-        .fetch_optional("SELECT CAST(? AS JSON) AS preferences, 1 AS id", (json,))
+        .fetch_optional(
+            &brz_ctx::Context::default(),
+            "SELECT CAST(? AS JSON) AS preferences, 1 AS id",
+            (json,),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -285,30 +331,53 @@ async fn json_deserializes_directly_into_scalars_tuple_elements_and_business_fie
         })
     );
     let wrapped: Json<Settings> = mysql
-        .fetch_one("SELECT CAST(? AS JSON)", (json,))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT CAST(? AS JSON)",
+            (json,),
+        )
         .await
         .unwrap();
     assert_eq!(wrapped.into_inner(), expected());
     let generic: Envelope<i64> = mysql
-        .fetch_one("SELECT CAST('{\"value\":42}' AS JSON)", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT CAST('{\"value\":42}' AS JSON)",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(generic, Envelope { value: 42 });
     let mode: Mode = mysql
-        .fetch_one("SELECT CAST('\"Active\"' AS JSON)", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT CAST('\"Active\"' AS JSON)",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(mode, Mode::Active);
     let json_null: Option<serde_json::Value> = mysql
-        .fetch_one("SELECT CAST('null' AS JSON)", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT CAST('null' AS JSON)",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(json_null, Some(serde_json::Value::Null));
-    let sql_null: Option<Option<Settings>> = mysql.fetch_optional("SELECT NULL", ()).await.unwrap();
+    let sql_null: Option<Option<Settings>> = mysql
+        .fetch_optional(&brz_ctx::Context::default(), "SELECT NULL", ())
+        .await
+        .unwrap();
     assert_eq!(sql_null, Some(None));
     assert!(matches!(
         mysql
-            .fetch_optional::<_, _, Settings>("SELECT CAST('{}' AS JSON)", ())
+            .fetch_optional::<_, _, Settings>(
+                &brz_ctx::Context::default(),
+                "SELECT CAST('{}' AS JSON)",
+                ()
+            )
             .await
             .unwrap_err(),
         MysqlError::Decode {
@@ -348,7 +417,11 @@ async fn custom_column_and_existing_named_decoders_work_together() {
     let Some(mysql) = service().await else { return };
     scalar(&mysql, "SELECT 7", OwnerId(7)).await;
     let identity: Identity = mysql
-        .fetch_one("SELECT 1 AS owner, 2 AS legacy", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT 1 AS owner, 2 AS legacy",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -358,7 +431,10 @@ async fn custom_column_and_existing_named_decoders_work_together() {
             legacy: LegacyId(2)
         }
     );
-    let raw: MysqlRow = mysql.fetch_one("SELECT 3 AS owner", ()).await.unwrap();
+    let raw: MysqlRow = mysql
+        .fetch_one(&brz_ctx::Context::default(), "SELECT 3 AS owner", ())
+        .await
+        .unwrap();
     assert_eq!(raw.get_required::<OwnerId>("owner").unwrap(), OwnerId(3));
     assert_eq!(
         raw.get_required::<i64>("missing").unwrap_err(),
@@ -370,9 +446,10 @@ async fn custom_column_and_existing_named_decoders_work_together() {
 #[tokio::test]
 async fn scalar_and_tuple_results_work_through_generic_routing_transactions_and_streams() {
     let Some(mysql) = service().await else { return };
-    mysql.execute("CREATE TABLE IF NOT EXISTS brz_mysql_column_route (id BIGINT PRIMARY KEY, value VARCHAR(64))", ()).await.unwrap();
+    mysql.execute(&brz_ctx::Context::default(), "CREATE TABLE IF NOT EXISTS brz_mysql_column_route (id BIGINT PRIMARY KEY, value VARCHAR(64))", ()).await.unwrap();
     mysql
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO brz_mysql_column_route VALUES (1, 'one'), (2, 'two')",
             (),
         )
@@ -384,12 +461,17 @@ async fn scalar_and_tuple_results_work_through_generic_routing_transactions_and_
     });
     async fn read<M: Mysql>(mysql: &M) -> MysqlResult<Vec<(i64, String)>> {
         let id: Option<i64> = mysql
-            .fetch_optional("SELECT id FROM {{records}} WHERE id=?", (1_i64,))
+            .fetch_optional(
+                &brz_ctx::Context::default(),
+                "SELECT id FROM {{records}} WHERE id=?",
+                (1_i64,),
+            )
             .await?;
         assert_eq!(id, Some(1));
         let rows: Vec<(i64, String)> = mysql
-            .with_transaction(async |tx| {
+            .with_transaction(&brz_ctx::Context::default(), async |tx| {
                 tx.fetch_all(
+                    &brz_ctx::Context::default(),
                     "SELECT id,value FROM {{records}} WHERE id>=? ORDER BY id",
                     (1_i64,),
                 )
@@ -397,6 +479,7 @@ async fn scalar_and_tuple_results_work_through_generic_routing_transactions_and_
             })
             .await?;
         let stream = mysql.fetch::<_, _, i64>(
+            &brz_ctx::Context::default(),
             "SELECT id FROM {{records}} WHERE id>=? ORDER BY id",
             (1_i64,),
         );
@@ -416,14 +499,21 @@ async fn scalar_and_tuple_results_work_through_generic_routing_transactions_and_
 #[tokio::test]
 async fn binary_columns_work_in_scalar_tuple_struct_and_stream_results() {
     let Some(mysql) = service().await else { return };
-    let scalar: Option<BinaryColumn> = Mysql::fetch_optional(&mysql, "SELECT X'00FF41'", ())
+    let scalar: Option<BinaryColumn> =
+        Mysql::fetch_optional(&mysql, &brz_ctx::Context::default(), "SELECT X'00FF41'", ())
+            .await
+            .unwrap();
+    assert_eq!(scalar.unwrap().as_bytes(), &[0, 255, b'A']);
+    let tuple: (i64, BinaryColumn) = mysql
+        .fetch_one(&brz_ctx::Context::default(), "SELECT 42, X'00FF'", ())
         .await
         .unwrap();
-    assert_eq!(scalar.unwrap().as_bytes(), &[0, 255, b'A']);
-    let tuple: (i64, BinaryColumn) = mysql.fetch_one("SELECT 42, X'00FF'", ()).await.unwrap();
     assert_eq!(tuple.0, 42);
     assert_eq!(tuple.1.as_bytes(), &[0, 255]);
-    let single: (BinaryColumn,) = mysql.fetch_one("SELECT X'41'", ()).await.unwrap();
+    let single: (BinaryColumn,) = mysql
+        .fetch_one(&brz_ctx::Context::default(), "SELECT X'41'", ())
+        .await
+        .unwrap();
     assert_eq!(single.0.as_bytes(), b"A");
 
     #[derive(FromMysqlRow)]
@@ -432,28 +522,44 @@ async fn binary_columns_work_in_scalar_tuple_struct_and_stream_results() {
         body: BinaryColumn,
     }
     let file: File = mysql
-        .fetch_one("SELECT X'0102' AS payload", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT X'0102' AS payload",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(file.body.as_bytes(), &[1, 2]);
 
     let all: Vec<BinaryColumn> = mysql
-        .fetch_all("SELECT X'01' UNION ALL SELECT X'02'", ())
+        .fetch_all(
+            &brz_ctx::Context::default(),
+            "SELECT X'01' UNION ALL SELECT X'02'",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(
         all.iter().map(BinaryColumn::as_bytes).collect::<Vec<_>>(),
         [&[1][..], &[2][..]]
     );
-    let stream =
-        Mysql::fetch::<_, _, BinaryColumn>(&mysql, "SELECT X'03' UNION ALL SELECT X'04'", ());
+    let stream = Mysql::fetch::<_, _, BinaryColumn>(
+        &mysql,
+        &brz_ctx::Context::default(),
+        "SELECT X'03' UNION ALL SELECT X'04'",
+        (),
+    );
     pin_mut!(stream);
     let first = stream.next().await.unwrap().unwrap();
     let second = stream.next().await.unwrap().unwrap();
     assert!(stream.next().await.is_none());
     assert_eq!((first.as_bytes(), second.as_bytes()), (&[3][..], &[4][..]));
     let from_transaction: BinaryColumn = mysql
-        .with_transaction(async |transaction| transaction.fetch_one("SELECT X'05'", ()).await)
+        .with_transaction(&brz_ctx::Context::default(), async |transaction| {
+            transaction
+                .fetch_one(&brz_ctx::Context::default(), "SELECT X'05'", ())
+                .await
+        })
         .await
         .unwrap();
     mysql.close().await;
@@ -464,20 +570,34 @@ async fn binary_columns_work_in_scalar_tuple_struct_and_stream_results() {
 #[tokio::test]
 async fn binary_columns_distinguish_empty_null_missing_and_invalid_results() {
     let Some(mysql) = service().await else { return };
-    let empty: BinaryColumn = mysql.fetch_one("SELECT X''", ()).await.unwrap();
+    let empty: BinaryColumn = mysql
+        .fetch_one(&brz_ctx::Context::default(), "SELECT X''", ())
+        .await
+        .unwrap();
     assert!(empty.is_empty());
     assert_eq!(empty.len(), 0);
     assert!(empty.into_bytes().is_empty());
     let missing: Option<BinaryColumn> = mysql
-        .fetch_optional("SELECT X'00' FROM DUAL WHERE FALSE", ())
+        .fetch_optional(
+            &brz_ctx::Context::default(),
+            "SELECT X'00' FROM DUAL WHERE FALSE",
+            (),
+        )
         .await
         .unwrap();
     assert!(missing.is_none());
-    let null: Option<Option<BinaryColumn>> = mysql.fetch_optional("SELECT NULL", ()).await.unwrap();
+    let null: Option<Option<BinaryColumn>> = mysql
+        .fetch_optional(&brz_ctx::Context::default(), "SELECT NULL", ())
+        .await
+        .unwrap();
     assert_eq!(null, Some(None));
     assert_eq!(
         mysql
-            .fetch_one::<_, _, BinaryColumn>("SELECT NULL AS payload", ())
+            .fetch_one::<_, _, BinaryColumn>(
+                &brz_ctx::Context::default(),
+                "SELECT NULL AS payload",
+                ()
+            )
             .await
             .unwrap_err(),
         MysqlError::UnexpectedNull {
@@ -486,14 +606,18 @@ async fn binary_columns_distinguish_empty_null_missing_and_invalid_results() {
     );
     assert!(matches!(
         mysql
-            .fetch_one::<_, _, BinaryColumn>("SELECT 123", ())
+            .fetch_one::<_, _, BinaryColumn>(&brz_ctx::Context::default(), "SELECT 123", ())
             .await
             .unwrap_err(),
         MysqlError::Decode { .. }
     ));
     assert_eq!(
         mysql
-            .fetch_one::<_, _, BinaryColumn>("SELECT X'01', X'02'", ())
+            .fetch_one::<_, _, BinaryColumn>(
+                &brz_ctx::Context::default(),
+                "SELECT X'01', X'02'",
+                ()
+            )
             .await
             .unwrap_err(),
         MysqlError::ColumnCount {
@@ -502,7 +626,11 @@ async fn binary_columns_distinguish_empty_null_missing_and_invalid_results() {
         }
     );
     let raw: MysqlRow = mysql
-        .fetch_one("SELECT X'00FF' AS payload", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT X'00FF' AS payload",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(

@@ -1,7 +1,7 @@
 use super::*;
 
 const STATEMENT_REASON: &str = "execute only accepts INSERT, UPDATE, DELETE, REPLACE, or SELECT";
-const TRANSACTION_CONTROL_REASON: &str = "transaction control is managed by MysqlService; use tx.with_transaction(...) for nested transactions (SAVEPOINT), or return Ok/Err from the callback to commit/roll back the current scope";
+const TRANSACTION_CONTROL_REASON: &str = "transaction control is managed by MysqlService; use tx.with_transaction(ctx, ...) for nested transactions (SAVEPOINT), or return Ok/Err from the callback to commit/roll back the current scope";
 
 fn assert_optional_rejection(result: MysqlResult<MysqlExecution>, reason: &str, sql: &str) {
     if cfg!(feature = "ai-strict") {
@@ -79,13 +79,18 @@ async fn service_execute_applies_the_optional_prefix_check() {
     for service in [&mysql, &routed] {
         let commit_reason = "MySQL uses autocommit by default; a separate COMMIT is not needed. Use with_transaction for explicit transactions";
         for (result, reason) in [
-            (service.execute("COMMIT", ()).await, commit_reason),
             (
-                Mysql::execute(service, " \nCoMmIt WORK;", ()).await,
+                service
+                    .execute(&brz_ctx::Context::default(), "COMMIT", ())
+                    .await,
                 commit_reason,
             ),
             (
-                Mysql::execute(service, "ROLLBACK", ()).await,
+                Mysql::execute(service, &brz_ctx::Context::default(), " \nCoMmIt WORK;", ()).await,
+                commit_reason,
+            ),
+            (
+                Mysql::execute(service, &brz_ctx::Context::default(), "ROLLBACK", ()).await,
                 STATEMENT_REASON,
             ),
         ] {
@@ -124,14 +129,19 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
     ] {
         assert!(
             matches!(
-                transaction.execute(sql, (1_i64,)).await,
+                transaction
+                    .execute(&brz_ctx::Context::default(), sql, (1_i64,))
+                    .await,
                 Err(MysqlError::Database { .. }),
             ),
             "{sql}"
         );
         assert!(
             matches!(
-                transaction.route(2).execute(sql, (1_i64,)).await,
+                transaction
+                    .route(2)
+                    .execute(&brz_ctx::Context::default(), sql, (1_i64,))
+                    .await,
                 Err(MysqlError::Database { .. }),
             ),
             "{sql}"
@@ -154,12 +164,17 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
         "release\tsavepoint scope",
     ] {
         assert_optional_rejection(
-            transaction.execute(sql, ()).await,
+            transaction
+                .execute(&brz_ctx::Context::default(), sql, ())
+                .await,
             TRANSACTION_CONTROL_REASON,
             sql,
         );
         assert_optional_rejection(
-            transaction.route(2).execute(sql, ()).await,
+            transaction
+                .route(2)
+                .execute(&brz_ctx::Context::default(), sql, ())
+                .await,
             TRANSACTION_CONTROL_REASON,
             sql,
         );
@@ -179,9 +194,18 @@ async fn transaction_execute_applies_the_optional_whitelist_and_nested_transacti
         "COMMITTED",
         "更新 tasks",
     ] {
-        assert_optional_rejection(transaction.execute(sql, ()).await, STATEMENT_REASON, sql);
         assert_optional_rejection(
-            transaction.route(2).execute(sql, ()).await,
+            transaction
+                .execute(&brz_ctx::Context::default(), sql, ())
+                .await,
+            STATEMENT_REASON,
+            sql,
+        );
+        assert_optional_rejection(
+            transaction
+                .route(2)
+                .execute(&brz_ctx::Context::default(), sql, ())
+                .await,
             STATEMENT_REASON,
             sql,
         );
@@ -223,10 +247,19 @@ async fn autocommit_check_covers_service_and_transaction_execute_only_when_enabl
         "SET GLOBAL autocommit = 0",
     ] {
         for service in [&mysql, &routed] {
-            check(service.execute(sql, ()).await);
-            check(Mysql::execute(service, sql, ()).await);
+            check(service.execute(&brz_ctx::Context::default(), sql, ()).await);
+            check(Mysql::execute(service, &brz_ctx::Context::default(), sql, ()).await);
         }
-        check(transaction.execute(sql, ()).await);
-        check(transaction.route(2).execute(sql, ()).await);
+        check(
+            transaction
+                .execute(&brz_ctx::Context::default(), sql, ())
+                .await,
+        );
+        check(
+            transaction
+                .route(2)
+                .execute(&brz_ctx::Context::default(), sql, ())
+                .await,
+        );
     }
 }

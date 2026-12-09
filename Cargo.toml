@@ -7,6 +7,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/we-breeze/mysql"
 
 [dependencies]
+brz-ctx = "0.1.0"
 async-stream = "0.3"
 brz-metrics = { package = "brz-metrics", version = "=0.0.13", optional = true }
 brz-mysql-derive = { path = "derive", version = "=0.0.33" }

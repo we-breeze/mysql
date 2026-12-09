@@ -5,7 +5,7 @@ use crate::transaction::{inner::InnerTransaction, owned::ConfiguredTransaction};
 
 impl MysqlService {
     /// Runs one transaction, committing on Ok and rolling back on Err.
-    pub async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
+    pub async fn with_transaction<T, F>(&self, ctx: &Context, operation: F) -> MysqlResult<T>
     where
         T: Send,
         F: for<'transaction> AsyncFnOnce(
@@ -13,7 +13,7 @@ impl MysqlService {
             ) -> MysqlResult<T>
             + Send,
     {
-        self.with_transaction_options(MysqlTransactionOptions::default(), operation)
+        self.with_transaction_options(ctx, MysqlTransactionOptions::default(), operation)
             .await
     }
 
@@ -23,6 +23,7 @@ impl MysqlService {
     /// Nested savepoints retain this transaction's isolation.
     pub async fn with_transaction_options<T, F>(
         &self,
+        _ctx: &Context,
         options: MysqlTransactionOptions,
         operation: F,
     ) -> MysqlResult<T>

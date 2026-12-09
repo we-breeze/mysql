@@ -57,7 +57,7 @@ async fn key_without_policy_does_not_enable_routing_or_leak_through_debug() {
     ));
     assert_eq!(
         plain
-            .execute("DELETE FROM {{tasks}}", ())
+            .execute(&brz_ctx::Context::default(), "DELETE FROM {{tasks}}", ())
             .await
             .unwrap_err(),
         invalid("table templates require with_route"),
@@ -182,7 +182,9 @@ async fn output_errors_and_ignored_writer_errors_fail_before_connecting() {
             .with_route(move |_: &str, _: &dyn MysqlRouteKey| Ok(BrokenOutput { ignore_error }))
             .route(());
         assert!(matches!(
-            routed.execute("DELETE FROM {{tasks}}", ()).await,
+            routed
+                .execute(&brz_ctx::Context::default(), "DELETE FROM {{tasks}}", ())
+                .await,
             Err(MysqlError::InvalidQuery { .. })
         ));
     }
@@ -190,7 +192,9 @@ async fn output_errors_and_ignored_writer_errors_fail_before_connecting() {
         .with_route(|_: &str, _: &dyn MysqlRouteKey| Ok(""))
         .route(());
     assert!(matches!(
-        empty.execute("DELETE FROM {{tasks}}", ()).await,
+        empty
+            .execute(&brz_ctx::Context::default(), "DELETE FROM {{tasks}}", ())
+            .await,
         Err(MysqlError::InvalidQuery { .. })
     ));
     assert_eq!(mysql.pool_stats().size, 0);
@@ -340,24 +344,27 @@ async fn plain_queries_bypass_routing_for_every_query_method() {
             assert_eq!(rendered, sql);
 
             let results = [
-                handle.execute(sql, ("value",)).await.map(|_| ()),
                 handle
-                    .fetch_one::<_, _, String>(sql, ("value",))
+                    .execute(&brz_ctx::Context::default(), sql, ("value",))
                     .await
                     .map(|_| ()),
                 handle
-                    .fetch_optional::<_, _, String>(sql, ("value",))
+                    .fetch_one::<_, _, String>(&brz_ctx::Context::default(), sql, ("value",))
                     .await
                     .map(|_| ()),
                 handle
-                    .fetch_all::<_, _, String>(sql, ("value",))
+                    .fetch_optional::<_, _, String>(&brz_ctx::Context::default(), sql, ("value",))
+                    .await
+                    .map(|_| ()),
+                handle
+                    .fetch_all::<_, _, String>(&brz_ctx::Context::default(), sql, ("value",))
                     .await
                     .map(|_| ()),
             ];
             for result in results {
                 assert!(matches!(result, Err(MysqlError::Database { .. })));
             }
-            let rows = handle.fetch::<_, _, String>(sql, ("value",));
+            let rows = handle.fetch::<_, _, String>(&brz_ctx::Context::default(), sql, ("value",));
             pin_mut!(rows);
             assert!(matches!(
                 rows.next().await,
@@ -367,7 +374,9 @@ async fn plain_queries_bypass_routing_for_every_query_method() {
         }
         // No argument is required when there is no template.
         assert!(matches!(
-            handle.execute("DELETE FROM config", ()).await,
+            handle
+                .execute(&brz_ctx::Context::default(), "DELETE FROM config", ())
+                .await,
             Err(MysqlError::Database { .. })
         ));
     }
@@ -386,11 +395,20 @@ async fn invalid_routes_fail_before_connecting_and_streams_resolve_only_when_pol
         Ok(format!("tasks_{:04}", key.as_u64()? % 16))
     });
 
-    assert!(tasks.execute("DELETE FROM {{tasks}}", ()).await.is_err());
+    assert!(
+        tasks
+            .execute(&brz_ctx::Context::default(), "DELETE FROM {{tasks}}", ())
+            .await
+            .is_err()
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(
         tasks
-            .execute("DELETE FROM {{tasks}} WHERE id = ?", ("not a uid",))
+            .execute(
+                &brz_ctx::Context::default(),
+                "DELETE FROM {{tasks}} WHERE id = ?",
+                ("not a uid",)
+            )
             .await
             .is_err()
     );
@@ -398,13 +416,21 @@ async fn invalid_routes_fail_before_connecting_and_streams_resolve_only_when_pol
     assert!(
         tasks
             .route(17_u64)
-            .execute("DELETE FROM {{unknown}} WHERE id = ?", ("not a uid",))
+            .execute(
+                &brz_ctx::Context::default(),
+                "DELETE FROM {{unknown}} WHERE id = ?",
+                ("not a uid",)
+            )
             .await
             .is_err()
     );
     assert!(
         mysql
-            .execute("DELETE FROM {{tasks}} WHERE id = ?", (17_u64,))
+            .execute(
+                &brz_ctx::Context::default(),
+                "DELETE FROM {{tasks}} WHERE id = ?",
+                (17_u64,)
+            )
             .await
             .is_err()
     );
@@ -417,7 +443,11 @@ async fn invalid_routes_fail_before_connecting_and_streams_resolve_only_when_pol
         id: u64,
     }
     let before = calls.load(Ordering::SeqCst);
-    let rows = tasks.fetch::<_, _, Row>("SELECT id FROM {{tasks}} WHERE id = ?", ("bad key",));
+    let rows = tasks.fetch::<_, _, Row>(
+        &brz_ctx::Context::default(),
+        "SELECT id FROM {{tasks}} WHERE id = ?",
+        ("bad key",),
+    );
     assert_eq!(calls.load(Ordering::SeqCst), before);
     pin_mut!(rows);
     assert!(matches!(

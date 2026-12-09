@@ -59,9 +59,10 @@ async fn setup(prefix: &'static str) -> Option<(MysqlService, MysqlService, Arc<
     .await
     .unwrap();
     for shard in [1, 2] {
-        mysql.execute(format!("CREATE TABLE IF NOT EXISTS {prefix}_{shard:04} (id BIGINT UNSIGNED PRIMARY KEY, uid BIGINT UNSIGNED NOT NULL, value VARCHAR(64) NOT NULL)"), ()).await.unwrap();
+        mysql.execute(&brz_ctx::Context::default(), format!("CREATE TABLE IF NOT EXISTS {prefix}_{shard:04} (id BIGINT UNSIGNED PRIMARY KEY, uid BIGINT UNSIGNED NOT NULL, value VARCHAR(64) NOT NULL)"), ()).await.unwrap();
         mysql
             .execute(
+                &brz_ctx::Context::default(),
                 format!("REPLACE INTO {prefix}_{shard:04} (id, uid, value) VALUES (?, ?, ?)"),
                 (101_u64, 16_u64 + shard, format!("original-{shard}")),
             )
@@ -98,7 +99,11 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
         mysql: tasks.clone(),
     };
     let normal: ValueRow = mysql
-        .fetch_one("SELECT ? AS value", ("username",))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT ? AS value",
+            ("username",),
+        )
         .await
         .unwrap();
     assert_eq!(normal.value, "username");
@@ -106,6 +111,7 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
     let first: ValueRow = repository
         .mysql
         .fetch_one(
+            &brz_ctx::Context::default(),
             "SELECT value FROM {{tasks}} WHERE uid = ? AND id = ?",
             (17_u64, 101_u64),
         )
@@ -115,12 +121,20 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let base_connection: IdRow = mysql
-        .fetch_one("SELECT CONNECTION_ID() AS id", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT CONNECTION_ID() AS id",
+            (),
+        )
         .await
         .unwrap();
     let routed_connection: IdRow = tasks
         .route(17_u64)
-        .fetch_one("SELECT CONNECTION_ID() AS id FROM {{tasks}} LIMIT 1", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT CONNECTION_ID() AS id FROM {{tasks}} LIMIT 1",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(base_connection.id, routed_connection.id);
@@ -131,6 +145,7 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
     tasks
         .route(17_u64)
         .execute(
+            &brz_ctx::Context::default(),
             "UPDATE {{tasks}} SET value = ? WHERE id = ?",
             ("explicit-1", 101_u64),
         )
@@ -138,6 +153,7 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
         .unwrap();
     let error = tasks
         .execute(
+            &brz_ctx::Context::default(),
             "UPDATE {{tasks}} SET value = ? WHERE id = ?",
             ("wrong-key", 101_u64),
         )
@@ -147,10 +163,15 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
 
     let user_one = tasks.route(17_u64);
     let user_two = tasks.route(18_u64);
+    let context = brz_ctx::Context::default();
     let (one, two) = tokio::join!(
-        user_one
-            .fetch_one::<_, _, ValueRow>("SELECT value FROM {{tasks}} WHERE id = ?", (101_u64,)),
+        user_one.fetch_one::<_, _, ValueRow>(
+            &context,
+            "SELECT value FROM {{tasks}} WHERE id = ?",
+            (101_u64,)
+        ),
         user_two.fetch_one::<_, _, ValueRow>(
+            &context,
             "SELECT value FROM brz_query_route_it_{{table_suffix}} WHERE id = ?",
             (101_u64,)
         ),
@@ -160,13 +181,20 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
 
     // Neither explicit handle changes the repository's first-argument fallback.
     let default: ValueRow = tasks
-        .fetch_one("SELECT value FROM {{tasks}} WHERE uid = ?", (18_u64,))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}} WHERE uid = ?",
+            (18_u64,),
+        )
         .await
         .unwrap();
     assert_eq!(default.value, "original-2");
     let old_count = calls.load(Ordering::SeqCst);
-    let stream =
-        tasks.fetch::<_, _, ValueRow>("SELECT value FROM {{tasks}} WHERE uid = ?", (17_u64,));
+    let stream = tasks.fetch::<_, _, ValueRow>(
+        &brz_ctx::Context::default(),
+        "SELECT value FROM {{tasks}} WHERE uid = ?",
+        (17_u64,),
+    );
     assert_eq!(calls.load(Ordering::SeqCst), old_count);
     pin_mut!(stream);
     assert_eq!(stream.next().await.unwrap().unwrap().value, "explicit-1");
@@ -175,13 +203,21 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
 
     let missing = tasks
         .route(17_u64)
-        .fetch_optional::<_, _, ValueRow>("SELECT value FROM {{tasks}} WHERE id = ?", (999_u64,))
+        .fetch_optional::<_, _, ValueRow>(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}} WHERE id = ?",
+            (999_u64,),
+        )
         .await
         .unwrap();
     assert!(missing.is_none());
     let all: Vec<ValueRow> = tasks
         .route(18_u64)
-        .fetch_all("SELECT value FROM {{tasks}}", ())
+        .fetch_all(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}}",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -195,7 +231,11 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
     drop(user_two);
     assert_eq!(
         mysql
-            .fetch_one::<_, _, ValueRow>("SELECT ? AS value", ("still open",))
+            .fetch_one::<_, _, ValueRow>(
+                &brz_ctx::Context::default(),
+                "SELECT ? AS value",
+                ("still open",)
+            )
             .await
             .unwrap()
             .value,
@@ -204,7 +244,7 @@ async fn owned_service_shares_one_pool_and_isolates_concurrent_query_keys() {
     // Lifecycle methods are available on routed services too, and close the
     // same pool used by the plain service.
     tasks.close().await;
-    assert!(mysql.ping().await.is_err());
+    assert!(mysql.ping(&brz_ctx::Context::default()).await.is_err());
 }
 
 #[tokio::test]
@@ -215,13 +255,26 @@ async fn single_database_transaction_routes_each_statement_and_rolls_back_all_sh
     let initial_calls = calls.load(Ordering::SeqCst);
     // No .route() is needed to start a single-database transaction.
     let result: MysqlResult<()> = tasks
-        .with_transaction(async |tx| {
-            let plain: ValueRow = tx.fetch_one("SELECT ? AS value", ("ordinary",)).await?;
+        .with_transaction(&brz_ctx::Context::default(), async |tx| {
+            let plain: ValueRow = tx
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT ? AS value",
+                    ("ordinary",),
+                )
+                .await?;
             assert_eq!(plain.value, "ordinary");
             assert_eq!(calls.load(Ordering::SeqCst), initial_calls);
-            let conn: IdRow = tx.fetch_one("SELECT CONNECTION_ID() AS id", ()).await?;
+            let conn: IdRow = tx
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT CONNECTION_ID() AS id",
+                    (),
+                )
+                .await?;
             for uid in [17_u64, 18] {
                 tx.execute(
+                    &brz_ctx::Context::default(),
                     "UPDATE {{tasks}} SET value = 'temporary' WHERE uid = ?",
                     (uid,),
                 )
@@ -229,23 +282,36 @@ async fn single_database_transaction_routes_each_statement_and_rolls_back_all_sh
             }
             tx.route(17_u64)
                 .execute(
+                    &brz_ctx::Context::default(),
                     "UPDATE {{tasks}} SET value = ? WHERE id = ?",
                     ("explicit-tx", 101_u64),
                 )
                 .await?;
             let one: ValueRow = tx
                 .route(17_u64)
-                .fetch_one("SELECT value FROM {{tasks}} WHERE id = ?", (101_u64,))
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM {{tasks}} WHERE id = ?",
+                    (101_u64,),
+                )
                 .await?;
             assert_eq!(one.value, "explicit-tx");
             // Dropping the explicit view restores the ordinary fallback behavior.
             let other: ValueRow = tx
-                .fetch_one("SELECT value FROM {{tasks}} WHERE uid = ?", (18_u64,))
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM {{tasks}} WHERE uid = ?",
+                    (18_u64,),
+                )
                 .await?;
             assert_eq!(other.value, "temporary");
             let routed_conn: IdRow = tx
                 .route(18_u64)
-                .fetch_one("SELECT CONNECTION_ID() AS id FROM {{tasks}} LIMIT 1", ())
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT CONNECTION_ID() AS id FROM {{tasks}} LIMIT 1",
+                    (),
+                )
                 .await?;
             assert_eq!(conn.id, routed_conn.id);
             Err(MysqlError::InvalidQuery {
@@ -261,28 +327,38 @@ async fn single_database_transaction_routes_each_statement_and_rolls_back_all_sh
     );
     for uid in [17_u64, 18] {
         let row: ValueRow = tasks
-            .fetch_one("SELECT value FROM {{tasks}} WHERE uid = ?", (uid,))
+            .fetch_one(
+                &brz_ctx::Context::default(),
+                "SELECT value FROM {{tasks}} WHERE uid = ?",
+                (uid,),
+            )
             .await
             .unwrap();
         assert_eq!(row.value, format!("original-{}", uid - 16));
     }
 
     tasks
-        .with_transaction(async |tx| {
+        .with_transaction(&brz_ctx::Context::default(), async |tx| {
             tx.execute(
+                &brz_ctx::Context::default(),
                 "UPDATE {{tasks}} SET value = 'committed-1' WHERE uid = ?",
                 (17_u64,),
             )
             .await?;
             tx.route(18_u64)
                 .execute(
+                    &brz_ctx::Context::default(),
                     "UPDATE {{tasks}} SET value = ? WHERE id = ?",
                     ("committed-2", 101_u64),
                 )
                 .await?;
             let rows: Vec<ValueRow> = tx
                 .route(18_u64)
-                .fetch_all("SELECT value FROM {{tasks}}", ())
+                .fetch_all(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM {{tasks}}",
+                    (),
+                )
                 .await?;
             assert_eq!(rows[0].value, "committed-2");
             Ok(())
@@ -291,7 +367,11 @@ async fn single_database_transaction_routes_each_statement_and_rolls_back_all_sh
         .unwrap();
     for uid in [17_u64, 18] {
         let row: ValueRow = tasks
-            .fetch_one("SELECT value FROM {{tasks}} WHERE uid = ?", (uid,))
+            .fetch_one(
+                &brz_ctx::Context::default(),
+                "SELECT value FROM {{tasks}} WHERE uid = ?",
+                (uid,),
+            )
             .await
             .unwrap();
         assert_eq!(row.value, format!("committed-{}", uid - 16));
@@ -305,15 +385,21 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
         return;
     };
     tasks.execute(
+        &brz_ctx::Context::default(),
         "CREATE TABLE IF NOT EXISTS brz_mixed_route_plain (id BIGINT UNSIGNED PRIMARY KEY, value VARCHAR(64) NOT NULL)",
         (),
     ).await.unwrap();
     tasks
-        .execute("DELETE FROM brz_mixed_route_plain", ())
+        .execute(
+            &brz_ctx::Context::default(),
+            "DELETE FROM brz_mixed_route_plain",
+            (),
+        )
         .await
         .unwrap();
     tasks
         .execute(
+            &brz_ctx::Context::default(),
             "INSERT INTO brz_mixed_route_plain (id, value) VALUES (101, ?)",
             ("ordinary",),
         )
@@ -325,6 +411,7 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
     async fn read_plain<M: Mysql>(mysql: &M) {
         let row: ValueRow = mysql
             .fetch_one(
+                &brz_ctx::Context::default(),
                 "SELECT value FROM brz_mixed_route_plain WHERE value = ? /* {{tasks}} */",
                 ("ordinary",),
             )
@@ -332,12 +419,17 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
             .unwrap();
         assert_eq!(row.value, "ordinary");
         let literal: ValueRow = mysql
-            .fetch_one("SELECT '{{tasks}}' AS value", ())
+            .fetch_one(
+                &brz_ctx::Context::default(),
+                "SELECT '{{tasks}}' AS value",
+                (),
+            )
             .await
             .unwrap();
         assert_eq!(literal.value, "{{tasks}}");
         let missing: Option<ValueRow> = mysql
             .fetch_optional(
+                &brz_ctx::Context::default(),
                 "SELECT value FROM brz_mixed_route_plain WHERE value = ?",
                 ("missing",),
             )
@@ -345,7 +437,11 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
             .unwrap();
         assert!(missing.is_none());
         let all: Vec<ValueRow> = mysql
-            .fetch_all("SELECT value FROM brz_mixed_route_plain", ())
+            .fetch_all(
+                &brz_ctx::Context::default(),
+                "SELECT value FROM brz_mixed_route_plain",
+                (),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -354,7 +450,11 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
                 value: "ordinary".into()
             }]
         );
-        let rows = mysql.fetch::<_, _, ValueRow>("SELECT value FROM brz_mixed_route_plain", ());
+        let rows = mysql.fetch::<_, _, ValueRow>(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM brz_mixed_route_plain",
+            (),
+        );
         pin_mut!(rows);
         assert_eq!(rows.next().await.unwrap().unwrap().value, "ordinary");
         assert!(rows.next().await.is_none());
@@ -364,6 +464,7 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
     tasks
         .route("unused")
         .execute(
+            &brz_ctx::Context::default(),
             "UPDATE brz_mixed_route_plain SET value = ? WHERE id = 101",
             ("ordinary",),
         )
@@ -372,6 +473,7 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
     let joined: ValueRow = tasks.fetch_one(
+        &brz_ctx::Context::default(),
         "SELECT p.value FROM {{tasks}} t JOIN brz_mixed_route_plain p ON p.id = t.id WHERE t.uid = ?",
         (17_u64,),
     ).await.unwrap();
@@ -379,14 +481,22 @@ async fn one_sharded_handle_can_mix_plain_tables_and_table_templates() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let explicit: ValueRow = tasks
         .route(18_u64)
-        .fetch_one("SELECT value FROM {{tasks}} WHERE id = ?", (101_u64,))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}} WHERE id = ?",
+            (101_u64,),
+        )
         .await
         .unwrap();
     assert_eq!(explicit.value, "original-2");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 
     tasks
-        .execute("DROP TABLE brz_mixed_route_plain", ())
+        .execute(
+            &brz_ctx::Context::default(),
+            "DROP TABLE brz_mixed_route_plain",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -466,6 +576,7 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
     };
     mysql
         .execute(
+            &brz_ctx::Context::default(),
             "CREATE TABLE IF NOT EXISTS brz_custom_route_it LIKE brz_custom_route_it_0001",
             (),
         )
@@ -473,6 +584,7 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
         .unwrap();
     mysql
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO brz_custom_route_it (id, uid, value) VALUES (101, 17, 'legacy')",
             (),
         )
@@ -480,13 +592,18 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
         .unwrap();
     mysql
         .execute(
+            &brz_ctx::Context::default(),
             "CREATE TABLE IF NOT EXISTS brz_custom_route_aux_0001 (id BIGINT UNSIGNED PRIMARY KEY)",
             (),
         )
         .await
         .unwrap();
     mysql
-        .execute("REPLACE INTO brz_custom_route_aux_0001 VALUES (101)", ())
+        .execute(
+            &brz_ctx::Context::default(),
+            "REPLACE INTO brz_custom_route_aux_0001 VALUES (101)",
+            (),
+        )
         .await
         .unwrap();
     let writes = Arc::new(AtomicUsize::new(0));
@@ -500,24 +617,40 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
     async fn read_by_key<M: Mysql, K: MysqlRouteKey>(mysql: &M, key: K) -> MysqlResult<ValueRow> {
         mysql
             .route(key)
-            .fetch_one("SELECT value FROM {{tasks}} WHERE id = ?", (101_u64,))
+            .fetch_one(
+                &brz_ctx::Context::default(),
+                "SELECT value FROM {{tasks}} WHERE id = ?",
+                (101_u64,),
+            )
             .await
     }
     let old = read_by_key(&tasks, ByTaskId(17)).await.unwrap();
     assert_eq!(old.value, "legacy");
     let current: Option<ValueRow> = user
-        .fetch_optional("SELECT value FROM {{tasks}} WHERE id = ?", (101_u64,))
+        .fetch_optional(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}} WHERE id = ?",
+            (101_u64,),
+        )
         .await
         .unwrap();
     assert_eq!(current.unwrap().value, "original-1");
     let current: Vec<ValueRow> = new_id
-        .fetch_all("SELECT value FROM {{tasks}}", ())
+        .fetch_all(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}}",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(current[0].value, "original-1");
     assert_eq!(writes.load(Ordering::SeqCst), 3);
 
-    let rows = user.fetch::<_, _, ValueRow>("SELECT value FROM {{tasks}}", ());
+    let rows = user.fetch::<_, _, ValueRow>(
+        &brz_ctx::Context::default(),
+        "SELECT value FROM {{tasks}}",
+        (),
+    );
     assert_eq!(writes.load(Ordering::SeqCst), 3);
     pin_mut!(rows);
     assert_eq!(rows.next().await.unwrap().unwrap().value, "original-1");
@@ -525,25 +658,33 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
     assert_eq!(writes.load(Ordering::SeqCst), 4);
 
     let joined: ValueRow = user.fetch_one(
+        &brz_ctx::Context::default(),
         "SELECT a.value FROM {{tasks}} a JOIN {{tasks}} b ON a.id=b.id JOIN {{aux}} c ON c.id=a.id",
         (),
     ).await.unwrap();
     assert_eq!(joined.value, "original-1");
     assert_eq!(writes.load(Ordering::SeqCst), 6); // two distinct names, not three occurrences
     let fragment: ValueRow = user
-        .fetch_one("SELECT value FROM brz_custom_route_it_{{slot}}", ())
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM brz_custom_route_it_{{slot}}",
+            (),
+        )
         .await
         .unwrap();
     assert_eq!(fragment.value, "original-1");
 
     let before_plain = writes.load(Ordering::SeqCst);
-    let plain: String = user.fetch_one("SELECT '{{tasks}}'", ()).await.unwrap();
+    let plain: String = user
+        .fetch_one(&brz_ctx::Context::default(), "SELECT '{{tasks}}'", ())
+        .await
+        .unwrap();
     assert_eq!(plain, "{{tasks}}");
     assert_eq!(writes.load(Ordering::SeqCst), before_plain);
     assert!(matches!(
         tasks
             .route(17_u64)
-            .execute("DELETE FROM {{tasks}}", ())
+            .execute(&brz_ctx::Context::default(), "DELETE FROM {{tasks}}", ())
             .await,
         Err(MysqlError::InvalidQuery { .. })
     ));
@@ -551,22 +692,44 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
     // A typed service key is inherited by transactions; a per-statement typed
     // key can select the legacy table without changing subsequent statements.
     let result: MysqlResult<()> = user
-        .with_transaction(async |tx| {
+        .with_transaction(&brz_ctx::Context::default(), async |tx| {
             tx.route(ByTaskId(17))
-                .execute("UPDATE {{tasks}} SET value = ?", ("legacy-update",))
+                .execute(
+                    &brz_ctx::Context::default(),
+                    "UPDATE {{tasks}} SET value = ?",
+                    ("legacy-update",),
+                )
                 .await?;
-            tx.execute("UPDATE {{tasks}} SET value = ?", ("new-update",))
-                .await?;
+            tx.execute(
+                &brz_ctx::Context::default(),
+                "UPDATE {{tasks}} SET value = ?",
+                ("new-update",),
+            )
+            .await?;
             let old: ValueRow = tx
                 .route(ByTaskId(17))
-                .fetch_one("SELECT value FROM {{tasks}}", ())
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM {{tasks}}",
+                    (),
+                )
                 .await?;
             assert_eq!(old.value, "legacy-update");
-            let current: ValueRow = tx.fetch_one("SELECT value FROM {{tasks}}", ()).await?;
+            let current: ValueRow = tx
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM {{tasks}}",
+                    (),
+                )
+                .await?;
             assert_eq!(current.value, "new-update");
             let streamed = tx
                 .route(ByTaskId((17 << 37) | 101))
-                .fetch_all::<_, _, ValueRow>("SELECT value FROM {{tasks}}", ())
+                .fetch_all::<_, _, ValueRow>(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM {{tasks}}",
+                    (),
+                )
                 .await?;
             assert_eq!(streamed[0].value, "new-update");
             Err(MysqlError::InvalidQuery {
@@ -582,21 +745,30 @@ async fn custom_keys_and_borrowed_outputs_work_for_queries_joins_streams_and_tra
     );
     assert_eq!(
         legacy
-            .fetch_one::<_, _, ValueRow>("SELECT value FROM {{tasks}}", ())
+            .fetch_one::<_, _, ValueRow>(
+                &brz_ctx::Context::default(),
+                "SELECT value FROM {{tasks}}",
+                ()
+            )
             .await
             .unwrap()
             .value,
         "legacy"
     );
     assert_eq!(
-        user.fetch_one::<_, _, ValueRow>("SELECT value FROM {{tasks}}", ())
-            .await
-            .unwrap()
-            .value,
+        user.fetch_one::<_, _, ValueRow>(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM {{tasks}}",
+            ()
+        )
+        .await
+        .unwrap()
+        .value,
         "original-1"
     );
     mysql
         .execute(
+            &brz_ctx::Context::default(),
             "DROP TABLE brz_custom_route_it, brz_custom_route_aux_0001",
             (),
         )

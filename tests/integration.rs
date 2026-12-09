@@ -48,6 +48,7 @@ async fn typed_read_write_roundtrip_against_mysql_57() {
 
     service
         .execute(
+            &brz_ctx::Context::default(),
             "CREATE TABLE IF NOT EXISTS brz_mysql_it (id BIGINT PRIMARY KEY, value VARCHAR(64) NULL)",
             (),
         )
@@ -55,6 +56,7 @@ async fn typed_read_write_roundtrip_against_mysql_57() {
         .unwrap();
     service
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO brz_mysql_it (id, value) VALUES (?, ?)",
             (1_i64, "roundtrip"),
         )
@@ -62,7 +64,11 @@ async fn typed_read_write_roundtrip_against_mysql_57() {
         .unwrap();
 
     let row: TextRow = service
-        .fetch_one("SELECT value FROM brz_mysql_it WHERE id = ?", (1_i64,))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT value FROM brz_mysql_it WHERE id = ?",
+            (1_i64,),
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -74,6 +80,7 @@ async fn typed_read_write_roundtrip_against_mysql_57() {
 
     let through_trait: TextRow = Mysql::fetch_one(
         &service,
+        &brz_ctx::Context::default(),
         "SELECT value FROM brz_mysql_it WHERE id = ?",
         (1_i64,),
     )
@@ -125,6 +132,7 @@ async fn derive_and_json_roundtrip_against_mysql_57() {
 
     service
         .execute(
+            &brz_ctx::Context::default(),
             "CREATE TABLE IF NOT EXISTS brz_mysql_types_it (             id BIGINT UNSIGNED PRIMARY KEY, signed_value INT NOT NULL, flag BOOLEAN NOT NULL,              ratio FLOAT NOT NULL, amount DECIMAL(10,2) NOT NULL, text_value VARCHAR(64) NOT NULL,              bytes_value VARBINARY(64) NOT NULL, date_value DATE NOT NULL,              datetime_value DATETIME(6) NOT NULL, time_value TIME(6) NOT NULL,              json_value JSON NOT NULL, nullable_value INT NULL)",
             (),
         )
@@ -132,6 +140,7 @@ async fn derive_and_json_roundtrip_against_mysql_57() {
         .unwrap();
     service
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO brz_mysql_types_it              (id, signed_value, flag, ratio, amount, text_value, bytes_value, date_value,               datetime_value, time_value, json_value, nullable_value)              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 7_u64,
@@ -152,7 +161,11 @@ async fn derive_and_json_roundtrip_against_mysql_57() {
         .unwrap();
 
     let row: WegentTypes = service
-        .fetch_one("SELECT * FROM brz_mysql_types_it WHERE id = ?", (7_u64,))
+        .fetch_one(
+            &brz_ctx::Context::default(),
+            "SELECT * FROM brz_mysql_types_it WHERE id = ?",
+            (7_u64,),
+        )
         .await
         .unwrap();
     assert_eq!(row.id, 7);
@@ -170,6 +183,7 @@ async fn derive_and_json_roundtrip_against_mysql_57() {
 
     service
         .execute(
+            &brz_ctx::Context::default(),
             "CREATE TABLE IF NOT EXISTS brz_mysql_duplicate_it (id BIGINT PRIMARY KEY)",
             (),
         )
@@ -177,6 +191,7 @@ async fn derive_and_json_roundtrip_against_mysql_57() {
         .unwrap();
     service
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO brz_mysql_duplicate_it (id) VALUES (?)",
             (7_u64,),
         )
@@ -184,6 +199,7 @@ async fn derive_and_json_roundtrip_against_mysql_57() {
         .unwrap();
     let duplicate = service
         .execute(
+            &brz_ctx::Context::default(),
             "INSERT INTO brz_mysql_duplicate_it (id) VALUES (?)",
             (7_u64,),
         )
@@ -211,18 +227,24 @@ async fn read_write_service_routes_operations_to_their_role_pools() {
     assert_eq!(service.pool_stats().size, 0);
     assert_eq!(service.read_pool_stats().size, 0);
 
-    service.execute("SELECT 1", ()).await.unwrap();
+    service
+        .execute(&brz_ctx::Context::default(), "SELECT 1", ())
+        .await
+        .unwrap();
     assert!(service.pool_stats().size > 0);
     assert_eq!(service.read_pool_stats().size, 0);
 
-    let row: IdRow = service.fetch_one("SELECT 1 AS id", ()).await.unwrap();
+    let row: IdRow = service
+        .fetch_one(&brz_ctx::Context::default(), "SELECT 1 AS id", ())
+        .await
+        .unwrap();
     assert_eq!(row.id, 1);
     assert!(service.read_pool_stats().size > 0);
 
     let transaction_row = service
-        .with_transaction(async |transaction| {
+        .with_transaction(&brz_ctx::Context::default(), async |transaction| {
             transaction
-                .fetch_one::<_, _, IdRow>("SELECT 2 AS id", ())
+                .fetch_one::<_, _, IdRow>(&brz_ctx::Context::default(), "SELECT 2 AS id", ())
                 .await
         })
         .await
@@ -247,6 +269,7 @@ async fn scoped_transaction_and_lazy_stream_are_bounded() {
 
     service
         .execute(
+            &brz_ctx::Context::default(),
             "CREATE TABLE IF NOT EXISTS brz_mysql_tx_it (id BIGINT PRIMARY KEY, value VARCHAR(64) NULL)",
             (),
         )
@@ -254,6 +277,7 @@ async fn scoped_transaction_and_lazy_stream_are_bounded() {
         .unwrap();
     service
         .execute(
+            &brz_ctx::Context::default(),
             "DELETE FROM brz_mysql_tx_it WHERE id BETWEEN ? AND ?",
             (2_i64, 10_i64),
         )
@@ -261,16 +285,20 @@ async fn scoped_transaction_and_lazy_stream_are_bounded() {
         .unwrap();
 
     let rollback_error = service
-        .with_transaction(async |transaction| {
+        .with_transaction(&brz_ctx::Context::default(), async |transaction| {
             transaction
                 .execute(
+                    &brz_ctx::Context::default(),
                     "INSERT INTO brz_mysql_tx_it (id, value) VALUES (?, ?)",
                     (2_i64, "rollback"),
                 )
                 .await?;
 
             let started = std::time::Instant::now();
-            let pool_error = service.execute("SELECT 1", ()).await.unwrap_err();
+            let pool_error = service
+                .execute(&brz_ctx::Context::default(), "SELECT 1", ())
+                .await
+                .unwrap_err();
             assert_eq!(pool_error, MysqlError::PoolTimedOut);
             assert!(started.elapsed() < Duration::from_secs(1));
 
@@ -282,23 +310,32 @@ async fn scoped_transaction_and_lazy_stream_are_bounded() {
         .unwrap_err();
     assert!(matches!(rollback_error, MysqlError::InvalidQuery { .. }));
     let rolled_back: Option<IdRow> = service
-        .fetch_optional("SELECT id FROM brz_mysql_tx_it WHERE id = ?", (2_i64,))
+        .fetch_optional(
+            &brz_ctx::Context::default(),
+            "SELECT id FROM brz_mysql_tx_it WHERE id = ?",
+            (2_i64,),
+        )
         .await
         .unwrap();
     assert!(rolled_back.is_none());
 
     let committed = service
-        .with_transaction(async |transaction| {
+        .with_transaction(&brz_ctx::Context::default(), async |transaction| {
             for id in 3_i64..=7 {
                 transaction
                     .execute(
+                        &brz_ctx::Context::default(),
                         "INSERT INTO brz_mysql_tx_it (id, value) VALUES (?, ?)",
                         (id, "commit"),
                     )
                     .await?;
             }
             let row: TextRow = transaction
-                .fetch_one("SELECT value FROM brz_mysql_tx_it WHERE id = ?", (3_i64,))
+                .fetch_one(
+                    &brz_ctx::Context::default(),
+                    "SELECT value FROM brz_mysql_tx_it WHERE id = ?",
+                    (3_i64,),
+                )
                 .await?;
             MysqlResult::Ok(row.value)
         })
@@ -307,26 +344,35 @@ async fn scoped_transaction_and_lazy_stream_are_bounded() {
     assert_eq!(committed, "commit");
 
     let lazy = service.fetch::<_, _, IdRow>(
+        &brz_ctx::Context::default(),
         "SELECT id FROM brz_mysql_tx_it WHERE id >= ? ORDER BY id",
         (3_i64,),
     );
-    service.execute("SELECT 1", ()).await.unwrap();
+    service
+        .execute(&brz_ctx::Context::default(), "SELECT 1", ())
+        .await
+        .unwrap();
     drop(lazy);
 
     {
         let active = service.fetch::<_, _, IdRow>(
+            &brz_ctx::Context::default(),
             "SELECT id FROM brz_mysql_tx_it WHERE id >= ? ORDER BY id",
             (3_i64,),
         );
         pin_mut!(active);
         assert_eq!(active.next().await.unwrap().unwrap().id, 3);
         assert_eq!(
-            service.execute("SELECT 1", ()).await.unwrap_err(),
+            service
+                .execute(&brz_ctx::Context::default(), "SELECT 1", ())
+                .await
+                .unwrap_err(),
             MysqlError::PoolTimedOut
         );
     }
 
     let rows = service.fetch::<_, _, IdRow>(
+        &brz_ctx::Context::default(),
         "SELECT id FROM brz_mysql_tx_it WHERE id >= ? ORDER BY id",
         (3_i64,),
     );
@@ -339,6 +385,7 @@ async fn scoped_transaction_and_lazy_stream_are_bounded() {
 
     let collected: Vec<IdRow> = service
         .fetch_all(
+            &brz_ctx::Context::default(),
             "SELECT id FROM brz_mysql_tx_it WHERE id >= ? ORDER BY id",
             (6_i64,),
         )
@@ -369,7 +416,7 @@ async fn routed_service_uses_first_argument_without_rebinding_it() {
     for shard in [1_u32, 2] {
         plain
             .execute(
-                format!(
+                &brz_ctx::Context::default(), format!(
                     "CREATE TABLE IF NOT EXISTS brz_mysql_route_it_{shard:04}                      (owner_id BIGINT UNSIGNED NOT NULL, id BIGINT PRIMARY KEY, value VARCHAR(64) NOT NULL)"
                 ),
                 (),
@@ -386,6 +433,7 @@ async fn routed_service_uses_first_argument_without_rebinding_it() {
 
     routed
         .execute(
+            &brz_ctx::Context::default(),
             "REPLACE INTO {{brz_mysql_route_it}} (owner_id, id, value) VALUES (?, ?, ?)",
             (17_u64, 1_i64, "shard-0001"),
         )
@@ -393,6 +441,7 @@ async fn routed_service_uses_first_argument_without_rebinding_it() {
         .unwrap();
     let row: RoutedRow = routed
         .fetch_one(
+            &brz_ctx::Context::default(),
             "SELECT owner_id, value FROM {{brz_mysql_route_it}} WHERE owner_id = ? AND id = ?",
             (17_u64, 1_i64),
         )
@@ -403,6 +452,7 @@ async fn routed_service_uses_first_argument_without_rebinding_it() {
 
     let physical: TextRow = plain
         .fetch_one(
+            &brz_ctx::Context::default(),
             "SELECT value FROM brz_mysql_route_it_0001 WHERE owner_id = ? AND id = ?",
             (17_u64, 1_i64),
         )
@@ -411,7 +461,11 @@ async fn routed_service_uses_first_argument_without_rebinding_it() {
     assert_eq!(physical.value, "shard-0001");
 
     let missing = routed
-        .fetch_optional::<_, _, RoutedRow>("SELECT owner_id, value FROM {{brz_mysql_route_it}}", ())
+        .fetch_optional::<_, _, RoutedRow>(
+            &brz_ctx::Context::default(),
+            "SELECT owner_id, value FROM {{brz_mysql_route_it}}",
+            (),
+        )
         .await
         .unwrap_err();
     assert!(matches!(missing, MysqlError::InvalidQuery { .. }));
@@ -440,6 +494,7 @@ async fn default_connection_retains_driver_charset_and_sql_modes() {
     }
     let session: Session = service
         .fetch_one(
+            &brz_ctx::Context::default(),
             "SELECT @@session.sql_mode AS sql_mode, @@session.character_set_client AS charset",
             (),
         )
