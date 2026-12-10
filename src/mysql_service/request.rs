@@ -12,10 +12,15 @@ pub struct RequestMysql<'a> {
 impl MysqlService {
     /// Bind the request context while sharing this service's pools.
     pub fn with_ctx<'a>(&'a self, context: &'a Context) -> RequestMysql<'a> {
-        RequestMysql {
-            service: Cow::Borrowed(self),
-            context,
-        }
+        #[cfg(brz_replay_enabled)]
+        let service = {
+            let mut service = self.clone();
+            service.bound_context = Some(context.clone());
+            Cow::Owned(service)
+        };
+        #[cfg(not(brz_replay_enabled))]
+        let service = Cow::Borrowed(self);
+        RequestMysql { service, context }
     }
 }
 

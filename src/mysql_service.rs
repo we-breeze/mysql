@@ -1,6 +1,8 @@
 //! SQLx-backed implementation of the public MySQL contract.
 mod request;
 mod transaction_scope;
+mod wire_observation;
+pub(crate) use wire_observation::wire_sql;
 
 pub use request::RequestMysql;
 
@@ -251,6 +253,7 @@ impl MysqlService {
                 self.routing.as_ref(),
                 Some(observed),
             )?;
+            let sql = wire_sql(sql, self.bound_context.as_ref());
             execute_query(&self.master_pool, sql.as_ref(), arguments).await
         })
         .await;
@@ -279,6 +282,7 @@ impl MysqlService {
                 self.routing.as_ref(),
                 Some(observed),
             )?;
+            let sql = wire_sql(sql, self.bound_context.as_ref());
             self.read_pool()
                 .fetch_optional(fetch_query(sql.as_ref(), arguments))
                 .await
@@ -312,6 +316,7 @@ impl MysqlService {
                 self.routing.as_ref(),
                 Some(observed),
             )?;
+            let sql = wire_sql(sql, self.bound_context.as_ref());
             self.read_pool()
                 .fetch_optional(fetch_query(sql.as_ref(), arguments))
                 .await
@@ -371,6 +376,7 @@ impl MysqlService {
                     return;
                 }
             };
+            let sql = wire_sql(sql, self.bound_context.as_ref());
             let rows = self.read_pool().fetch(fetch_query(sql.as_ref(), arguments));
             pin_mut!(rows);
             loop {

@@ -7,6 +7,7 @@ use crate::metrics::Observation;
 use crate::mysql_service::check_transaction_execute;
 use crate::mysql_service::{
     decode_row, execute_query, fetch_query, map_sqlx_error, prepare_query, run_with_timeout,
+    wire_sql,
 };
 use crate::query_routing::QueryRouting;
 use crate::{
@@ -159,6 +160,7 @@ impl MysqlTransactionService {
             }
             let (sql, arguments) =
                 prepare_query(sql.as_ref(), arguments, route, Some(&mut observation))?;
+            let sql = wire_sql(sql, Some(&self.context));
             execute_query(&mut **self.inner()?, sql.as_ref(), arguments).await
         })
         .await;
@@ -181,6 +183,7 @@ impl MysqlTransactionService {
         let result = run_with_timeout(self.query_timeout, async {
             let (sql, arguments) =
                 prepare_query(sql.as_ref(), arguments, route, Some(&mut observation))?;
+            let sql = wire_sql(sql, Some(&self.context));
             self.inner()?
                 .fetch_optional(fetch_query(sql.as_ref(), arguments))
                 .await
@@ -208,6 +211,7 @@ impl MysqlTransactionService {
         let result = run_with_timeout(self.query_timeout, async {
             let (sql, arguments) =
                 prepare_query(sql.as_ref(), arguments, route, Some(&mut observation))?;
+            let sql = wire_sql(sql, Some(&self.context));
             self.inner()?
                 .fetch_optional(fetch_query(sql.as_ref(), arguments))
                 .await
@@ -250,6 +254,7 @@ impl MysqlTransactionService {
                     return;
                 }
             };
+            let sql = wire_sql(sql, Some(&self.context));
             let transaction = match self.inner() {
                 Ok(transaction) => transaction,
                 Err(error) => {
