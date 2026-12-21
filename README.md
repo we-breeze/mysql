@@ -9,12 +9,21 @@ Create one process-lifetime MysqlService per database dependency. Ordinary and
 sharded repositories share its read/write pool. This version supports table
 routing within one database; it does not implement database sharding or fanout.
 
+## Shared statement execution
+
+Use `mut db: impl brz_mysql::MysqlExecutor` for helpers that work with either
+a borrowed pool handle or a mutable transaction. Pass `&service` for ordinary
+pool routing or `&mut *tx` to reuse an open transaction for readback. The
+adapter forwards execute, fetch, fetch_one, fetch_optional and fetch_all to
+the supplied handle. Keep `Mysql` for starting transactions and
+`MysqlTransaction` for operations that require one.
+
 ## Dependency
 
 Pin the release tag used by these examples in the consuming application:
 
 ```toml
-mysql = { package = "brz-mysql", version = "0.0.20" }
+mysql = { package = "brz-mysql", version = "0.0.38" }
 ```
 
 Repository routing handles replace the earlier global sharding options.

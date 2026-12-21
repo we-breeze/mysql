@@ -451,3 +451,41 @@ async fn default_connection_retains_driver_charset_and_sql_modes() {
     }
     service.close().await;
 }
+
+#[tokio::test]
+async fn executor_preserves_transaction_visibility() {
+    async fn read(mut db: impl brz_mysql::MysqlExecutor) -> MysqlResult<TextRow> {
+        db.fetch_one(
+            "SELECT value FROM brz_mysql_executor_it WHERE id = ?",
+            (9821_i64,),
+        )
+        .await
+    }
+    let Some(url) = test_url() else { return };
+    let service = MysqlService::connect_with_options(&url, options())
+        .await
+        .unwrap();
+    service.execute("CREATE TABLE IF NOT EXISTS brz_mysql_executor_it (id BIGINT PRIMARY KEY, value VARCHAR(64) NULL)", ()).await.unwrap();
+    service
+        .execute(
+            "REPLACE INTO brz_mysql_executor_it (id, value) VALUES (?, ?)",
+            (9821_i64, "initial"),
+        )
+        .await
+        .unwrap();
+    service
+        .with_transaction(async |tx| {
+            brz_mysql::MysqlExecutor::execute(
+                &mut &mut *tx,
+                "UPDATE brz_mysql_executor_it SET value=? WHERE id=?",
+                ("changed", 9821_i64),
+            )
+            .await?;
+            assert_eq!(read(&mut *tx).await?.value, "changed");
+            assert_eq!(read(&service).await?.value, "initial");
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(read(&service).await.unwrap().value, "changed");
+}
