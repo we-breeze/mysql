@@ -12,6 +12,7 @@ mod arguments;
 mod binary_column;
 mod column;
 mod error_log;
+mod executor;
 mod metrics;
 mod mysql_service;
 mod query_routing;
@@ -29,6 +30,7 @@ pub use arguments::{Json, MysqlArgs, MysqlRouteValue, MysqlValue, MysqlValueWrit
 pub use binary_column::BinaryColumn;
 pub use brz_mysql_derive::{FromMysqlCol, FromMysqlRow};
 pub use column::FromMysqlCol;
+pub use executor::MysqlExecutor;
 pub use mysql_service::{MysqlService, RequestMysql};
 pub use routed_transaction::{RoutedMysqlTransaction, RoutedMysqlTransactionScope};
 pub use routing::{MysqlRouteKey, MysqlRouteOutput, MysqlRouting};
