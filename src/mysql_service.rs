@@ -1,7 +1,9 @@
 //! SQLx-backed implementation of the public MySQL contract.
+mod driver;
 mod request;
 mod transaction_scope;
 mod wire_observation;
+pub(crate) use driver::Driver;
 pub(crate) use wire_observation::wire_sql;
 
 pub use request::RequestMysql;
@@ -13,8 +15,8 @@ use async_stream::stream;
 use futures_core::Stream;
 use futures_util::{StreamExt, pin_mut};
 use sqlx::{
-    Arguments as _, Executor as _, MySql, MySqlPool,
-    mysql::{MySqlArguments, MySqlConnectOptions, MySqlPoolOptions},
+    MySqlPool,
+    mysql::{MySqlConnectOptions, MySqlPoolOptions},
 };
 
 use crate::metrics::{MysqlMetrics, Observation};
@@ -23,10 +25,8 @@ use crate::{Mysql, MysqlTransaction};
 
 use crate::{
     FromMysqlRow, MysqlArgs, MysqlError, MysqlExecution, MysqlResult, MysqlRouteKey, MysqlRouting,
-    MysqlRow, MysqlServiceOptions, MysqlTransactionService,
-    arguments::encode_arguments,
-    query_routing::QueryRouting,
-    routing::{can_fetch_as_text, render_sql},
+    MysqlRow, MysqlServiceOptions, MysqlTransactionService, arguments::encode_arguments,
+    query_routing::QueryRouting, routing::render_sql,
 };
 
 /// SQLx-backed MySQL service with optional per-handle table routing.
@@ -254,7 +254,9 @@ impl MysqlService {
                 Some(observed),
             )?;
             let sql = wire_sql(sql, self.bound_context.as_ref());
-            execute_query(&self.master_pool, sql.as_ref(), arguments).await
+            Driver::Pool(&self.master_pool)
+                .execute(&sql, arguments)
+                .await
         })
         .await;
         observation.finish_result(&result);
@@ -283,8 +285,8 @@ impl MysqlService {
                 Some(observed),
             )?;
             let sql = wire_sql(sql, self.bound_context.as_ref());
-            self.read_pool()
-                .fetch_optional(fetch_query(sql.as_ref(), arguments))
+            Driver::Pool(self.read_pool())
+                .fetch_optional(&sql, arguments)
                 .await
                 .map_err(map_sqlx_error)?
                 .map(decode_row)
@@ -317,8 +319,8 @@ impl MysqlService {
                 Some(observed),
             )?;
             let sql = wire_sql(sql, self.bound_context.as_ref());
-            self.read_pool()
-                .fetch_optional(fetch_query(sql.as_ref(), arguments))
+            Driver::Pool(self.read_pool())
+                .fetch_optional(&sql, arguments)
                 .await
                 .map_err(map_sqlx_error)?
                 .map(decode_row)
@@ -377,12 +379,11 @@ impl MysqlService {
                 }
             };
             let sql = wire_sql(sql, self.bound_context.as_ref());
-            let rows = self.read_pool().fetch(fetch_query(sql.as_ref(), arguments));
-            pin_mut!(rows);
+            let mut rows = Driver::Pool(self.read_pool()).fetch(&sql, arguments, deadline);
             loop {
-                match tokio::time::timeout_at(deadline, rows.next()).await {
+                match rows.next().await {
                     Ok(Some(row)) => {
-                        let result = row.map_err(map_sqlx_error).and_then(decode_row);
+                        let result = row.and_then(decode_row);
                         success &= result.is_ok();
                         if let Err(error) = &result {
                             observation.error(error);
@@ -607,9 +608,9 @@ pub(crate) async fn run_with_timeout<T>(
 }
 
 /// Plain statements bypass table routing, including inside a sharded transaction.
-pub(crate) fn render_query<'sql, A: MysqlArgs>(
+pub(crate) fn render_query<'sql>(
     sql: &'sql str,
-    arguments: &A,
+    arguments: &dyn MysqlArgs,
     routing: Option<&QueryRouting>,
 ) -> MysqlResult<Cow<'sql, str>> {
     let mut implicit_key = None;
@@ -704,40 +705,6 @@ fn mysql_metrics(
     {
         let _ = (master, slave, name);
         MysqlMetrics::new(None, "", "")
-    }
-}
-
-/// SQLx interprets absent arguments as COM_QUERY and present arguments as
-/// prepared execution, even when the argument list is empty.
-pub(crate) fn fetch_query(sql: &str, arguments: MySqlArguments) -> (&str, Option<MySqlArguments>) {
-    let use_text = arguments.len() == 0 && can_fetch_as_text(sql);
-    (sql, (!use_text).then_some(arguments))
-}
-
-/// Parameterless execution uses COM_QUERY: MySQL cannot prepare commands such
-/// as SAVEPOINT. Bound values retain SQLx's prepared-statement encoding.
-pub(crate) async fn execute_query<'executor, E>(
-    executor: E,
-    sql: &'executor str,
-    arguments: sqlx::mysql::MySqlArguments,
-) -> MysqlResult<MysqlExecution>
-where
-    E: sqlx::Executor<'executor, Database = MySql>,
-{
-    let result = if arguments.len() == 0 {
-        executor.execute(sql).await
-    } else {
-        sqlx::query_with::<MySql, _>(sql, arguments)
-            .execute(executor)
-            .await
-    };
-    result.map(execution).map_err(map_sqlx_error)
-}
-
-pub(crate) fn execution(result: sqlx::mysql::MySqlQueryResult) -> MysqlExecution {
-    MysqlExecution {
-        rows_affected: result.rows_affected(),
-        last_insert_id: result.last_insert_id(),
     }
 }
 

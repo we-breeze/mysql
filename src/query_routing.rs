@@ -29,10 +29,10 @@ impl QueryRouting {
         }
     }
 
-    pub(crate) fn render_template<A: MysqlArgs>(
+    pub(crate) fn render_template(
         &self,
         template: &str,
-        arguments: &A,
+        arguments: &dyn MysqlArgs,
         implicit_key: &mut Option<ArgumentRouteKey>,
         out: &mut dyn std::fmt::Write,
     ) -> MysqlResult<()> {

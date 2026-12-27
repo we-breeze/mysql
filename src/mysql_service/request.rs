@@ -84,28 +84,40 @@ impl<Handle: MysqlHandle> Mysql for Handle {
     fn route<K: MysqlRouteKey>(&self, key: K) -> Self {
         self.with_key(key)
     }
-    async fn execute<S, A>(&self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
+    fn execute<S, A>(
+        &self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<MysqlExecution>> + Send
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
     {
-        MysqlService::execute(self.service(), sql, arguments).await
+        MysqlService::execute(self.service(), sql, arguments)
     }
-    async fn fetch_optional<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<Option<T>>
+    fn fetch_optional<S, A, T>(
+        &self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<Option<T>>> + Send
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        MysqlService::fetch_optional(self.service(), sql, arguments).await
+        MysqlService::fetch_optional(self.service(), sql, arguments)
     }
-    async fn fetch_one<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<T>
+    fn fetch_one<S, A, T>(
+        &self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<T>> + Send
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        MysqlService::fetch_one(self.service(), sql, arguments).await
+        MysqlService::fetch_one(self.service(), sql, arguments)
     }
 
     fn fetch<'service, S, A, T>(
@@ -120,30 +132,33 @@ impl<Handle: MysqlHandle> Mysql for Handle {
     {
         MysqlService::fetch(self.service(), sql, arguments)
     }
-    async fn fetch_all<S, A, T>(&self, sql: S, arguments: A) -> MysqlResult<Vec<T>>
+    fn fetch_all<S, A, T>(
+        &self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<Vec<T>>> + Send
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        MysqlService::fetch_all(self.service(), sql, arguments).await
+        MysqlService::fetch_all(self.service(), sql, arguments)
     }
 
-    async fn with_transaction<T, F>(&self, operation: F) -> MysqlResult<T>
+    fn with_transaction<T, F>(&self, operation: F) -> impl Future<Output = MysqlResult<T>>
     where
         T: Send,
         F: for<'transaction> AsyncFnOnce(&'transaction mut Self::Transaction) -> MysqlResult<T>
             + Send,
     {
         self.with_transaction_options(crate::MysqlTransactionOptions::default(), operation)
-            .await
     }
 
-    async fn with_transaction_options<T, F>(
+    fn with_transaction_options<T, F>(
         &self,
         options: crate::MysqlTransactionOptions,
         operation: F,
-    ) -> MysqlResult<T>
+    ) -> impl Future<Output = MysqlResult<T>>
     where
         T: Send,
         F: for<'transaction> AsyncFnOnce(&'transaction mut Self::Transaction) -> MysqlResult<T>
@@ -151,6 +166,5 @@ impl<Handle: MysqlHandle> Mysql for Handle {
     {
         self.service()
             .with_transaction_with_context(self.bound_context(), options, operation)
-            .await
     }
 }

@@ -1,7 +1,6 @@
 //! Explicit per-statement routing on an existing transaction connection.
 
 use futures_core::Stream;
-use futures_util::{StreamExt, pin_mut};
 
 use crate::{
     FromMysqlRow, MysqlArgs, MysqlExecution, MysqlNestedTransaction, MysqlResult, MysqlTransaction,
@@ -63,17 +62,24 @@ impl MysqlNestedTransaction for RoutedMysqlTransaction<'_> {
 }
 
 impl MysqlTransaction for RoutedMysqlTransaction<'_> {
-    async fn execute<S, A>(&mut self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
+    fn execute<S, A>(
+        &mut self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<MysqlExecution>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
     {
         self.transaction
             .execute_with_route(sql, arguments, self.routing.as_ref())
-            .await
     }
 
-    async fn fetch_optional<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<Option<T>>
+    fn fetch_optional<S, A, T>(
+        &mut self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<Option<T>>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -81,10 +87,9 @@ impl MysqlTransaction for RoutedMysqlTransaction<'_> {
     {
         self.transaction
             .fetch_optional_with_route(sql, arguments, self.routing.as_ref())
-            .await
     }
 
-    async fn fetch_one<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<T>
+    fn fetch_one<S, A, T>(&mut self, sql: S, arguments: A) -> impl Future<Output = MysqlResult<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
@@ -92,7 +97,6 @@ impl MysqlTransaction for RoutedMysqlTransaction<'_> {
     {
         self.transaction
             .fetch_one_with_route(sql, arguments, self.routing.as_ref())
-            .await
     }
 
     fn fetch<'transaction, S, A, T>(
@@ -106,23 +110,20 @@ impl MysqlTransaction for RoutedMysqlTransaction<'_> {
         T: FromMysqlRow + Send + 'transaction,
     {
         self.transaction
-            .fetch_with_route(sql, arguments, self.routing.clone(), "fetch")
+            .fetch_with_route(sql, arguments, self.routing.as_ref(), "fetch")
     }
 
-    async fn fetch_all<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<Vec<T>>
+    fn fetch_all<S, A, T>(
+        &mut self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<Vec<T>>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        let rows =
-            self.transaction
-                .fetch_with_route(sql, arguments, self.routing.clone(), "fetch_all");
-        pin_mut!(rows);
-        let mut values = Vec::new();
-        while let Some(row) = rows.next().await {
-            values.push(row?);
-        }
-        Ok(values)
+        self.transaction
+            .fetch_all_with_route(sql, arguments, self.routing.as_ref())
     }
 }

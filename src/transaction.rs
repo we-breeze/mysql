@@ -6,8 +6,7 @@ use crate::metrics::Observation;
 #[cfg(brz_replay_enabled)]
 use crate::mysql_service::check_transaction_execute;
 use crate::mysql_service::{
-    decode_row, execute_query, fetch_query, map_sqlx_error, prepare_query, run_with_timeout,
-    wire_sql,
+    Driver, decode_row, map_sqlx_error, prepare_query, run_with_timeout, wire_sql,
 };
 use crate::query_routing::QueryRouting;
 use crate::{
@@ -17,7 +16,6 @@ use crate::{
 use async_stream::stream;
 use futures_core::Stream;
 use futures_util::{StreamExt, pin_mut};
-use sqlx::Executor as _;
 
 /// Scoped transaction value created only by MysqlService::with_transaction.
 pub struct MysqlTransactionService {
@@ -141,11 +139,13 @@ impl MysqlNestedTransaction for MysqlTransactionService {
 }
 
 impl MysqlTransactionService {
+    // A routed view supplies a per-statement key. Ordinary statements
+    // borrow the transaction policy while preparing SQL, before driver I/O.
     pub(crate) async fn execute_with_route<S, A>(
         &mut self,
         sql: S,
         arguments: A,
-        route: Option<&QueryRouting>,
+        route_override: Option<&QueryRouting>,
     ) -> MysqlResult<MysqlExecution>
     where
         S: AsRef<str> + Send,
@@ -158,10 +158,16 @@ impl MysqlTransactionService {
                 observation.capture_parameters(&arguments);
                 return Err(error);
             }
-            let (sql, arguments) =
-                prepare_query(sql.as_ref(), arguments, route, Some(&mut observation))?;
+            let (sql, arguments) = prepare_query(
+                sql.as_ref(),
+                arguments,
+                route_override.or(self.route.as_ref()),
+                Some(&mut observation),
+            )?;
             let sql = wire_sql(sql, Some(&self.context));
-            execute_query(&mut **self.inner()?, sql.as_ref(), arguments).await
+            Driver::Transaction(self.inner()?)
+                .execute(&sql, arguments)
+                .await
         })
         .await;
         observation.finish_result(&result);
@@ -172,7 +178,7 @@ impl MysqlTransactionService {
         &mut self,
         sql: S,
         arguments: A,
-        route: Option<&QueryRouting>,
+        route_override: Option<&QueryRouting>,
     ) -> MysqlResult<Option<T>>
     where
         S: AsRef<str> + Send,
@@ -181,11 +187,15 @@ impl MysqlTransactionService {
     {
         let mut observation = Observation::query(None, "fetch_optional", sql.as_ref());
         let result = run_with_timeout(self.query_timeout, async {
-            let (sql, arguments) =
-                prepare_query(sql.as_ref(), arguments, route, Some(&mut observation))?;
+            let (sql, arguments) = prepare_query(
+                sql.as_ref(),
+                arguments,
+                route_override.or(self.route.as_ref()),
+                Some(&mut observation),
+            )?;
             let sql = wire_sql(sql, Some(&self.context));
-            self.inner()?
-                .fetch_optional(fetch_query(sql.as_ref(), arguments))
+            Driver::Transaction(self.inner()?)
+                .fetch_optional(&sql, arguments)
                 .await
                 .map_err(map_sqlx_error)?
                 .map(decode_row)
@@ -200,7 +210,7 @@ impl MysqlTransactionService {
         &mut self,
         sql: S,
         arguments: A,
-        route: Option<&QueryRouting>,
+        route_override: Option<&QueryRouting>,
     ) -> MysqlResult<T>
     where
         S: AsRef<str> + Send,
@@ -209,11 +219,15 @@ impl MysqlTransactionService {
     {
         let mut observation = Observation::query(None, "fetch_one", sql.as_ref());
         let result = run_with_timeout(self.query_timeout, async {
-            let (sql, arguments) =
-                prepare_query(sql.as_ref(), arguments, route, Some(&mut observation))?;
+            let (sql, arguments) = prepare_query(
+                sql.as_ref(),
+                arguments,
+                route_override.or(self.route.as_ref()),
+                Some(&mut observation),
+            )?;
             let sql = wire_sql(sql, Some(&self.context));
-            self.inner()?
-                .fetch_optional(fetch_query(sql.as_ref(), arguments))
+            Driver::Transaction(self.inner()?)
+                .fetch_optional(&sql, arguments)
                 .await
                 .map_err(map_sqlx_error)?
                 .map(decode_row)
@@ -229,7 +243,7 @@ impl MysqlTransactionService {
         &'transaction mut self,
         sql: S,
         arguments: A,
-        route: Option<QueryRouting>,
+        route_override: Option<&'transaction QueryRouting>,
         operation: &'static str,
     ) -> impl Stream<Item = MysqlResult<T>> + Send + 'transaction
     where
@@ -244,7 +258,7 @@ impl MysqlTransactionService {
             let (sql, arguments) = match prepare_query(
                 sql.as_ref(),
                 arguments,
-                route.as_ref(),
+                route_override.or(self.route.as_ref()),
                 Some(&mut observation),
             ) {
                 Ok(prepared) => prepared,
@@ -263,12 +277,11 @@ impl MysqlTransactionService {
                     return;
                 }
             };
-            let rows = transaction.fetch(fetch_query(sql.as_ref(), arguments));
-            pin_mut!(rows);
+            let mut rows = Driver::Transaction(transaction).fetch(&sql, arguments, deadline);
             loop {
-                match tokio::time::timeout_at(deadline, rows.next()).await {
+                match rows.next().await {
                     Ok(Some(row)) => {
-                        let result = row.map_err(map_sqlx_error).and_then(decode_row);
+                        let result = row.and_then(decode_row);
                         success &= result.is_ok();
                         if let Err(error) = &result {
                             observation.error(error);
@@ -287,39 +300,61 @@ impl MysqlTransactionService {
             observation.finish(success);
         }
     }
+
+    pub(crate) async fn fetch_all_with_route<S, A, T>(
+        &mut self,
+        sql: S,
+        arguments: A,
+        route_override: Option<&QueryRouting>,
+    ) -> MysqlResult<Vec<T>>
+    where
+        S: AsRef<str> + Send,
+        A: MysqlArgs + Send,
+        T: FromMysqlRow + Send,
+    {
+        let rows = self.fetch_with_route(sql, arguments, route_override, "fetch_all");
+        pin_mut!(rows);
+        let mut values = Vec::new();
+        while let Some(row) = rows.next().await {
+            values.push(row?);
+        }
+        Ok(values)
+    }
 }
 
 impl MysqlTransaction for MysqlTransactionService {
-    async fn execute<S, A>(&mut self, sql: S, arguments: A) -> MysqlResult<MysqlExecution>
+    fn execute<S, A>(
+        &mut self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<MysqlExecution>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
     {
-        let route = self.route.clone();
-        self.execute_with_route(sql, arguments, route.as_ref())
-            .await
+        self.execute_with_route(sql, arguments, None)
     }
 
-    async fn fetch_optional<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<Option<T>>
+    fn fetch_optional<S, A, T>(
+        &mut self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<Option<T>>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        let route = self.route.clone();
-        self.fetch_optional_with_route(sql, arguments, route.as_ref())
-            .await
+        self.fetch_optional_with_route(sql, arguments, None)
     }
 
-    async fn fetch_one<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<T>
+    fn fetch_one<S, A, T>(&mut self, sql: S, arguments: A) -> impl Future<Output = MysqlResult<T>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        let route = self.route.clone();
-        self.fetch_one_with_route(sql, arguments, route.as_ref())
-            .await
+        self.fetch_one_with_route(sql, arguments, None)
     }
 
     fn fetch<'transaction, S, A, T>(
@@ -332,23 +367,19 @@ impl MysqlTransaction for MysqlTransactionService {
         A: MysqlArgs + Send + 'transaction,
         T: FromMysqlRow + Send + 'transaction,
     {
-        let route = self.route.clone();
-        self.fetch_with_route(sql, arguments, route, "fetch")
+        self.fetch_with_route(sql, arguments, None, "fetch")
     }
 
-    async fn fetch_all<S, A, T>(&mut self, sql: S, arguments: A) -> MysqlResult<Vec<T>>
+    fn fetch_all<S, A, T>(
+        &mut self,
+        sql: S,
+        arguments: A,
+    ) -> impl Future<Output = MysqlResult<Vec<T>>>
     where
         S: AsRef<str> + Send,
         A: MysqlArgs + Send,
         T: FromMysqlRow + Send,
     {
-        let route = self.route.clone();
-        let rows = self.fetch_with_route(sql, arguments, route, "fetch_all");
-        pin_mut!(rows);
-        let mut values = Vec::new();
-        while let Some(row) = rows.next().await {
-            values.push(row?);
-        }
-        Ok(values)
+        self.fetch_all_with_route(sql, arguments, None)
     }
 }
