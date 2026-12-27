@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql"
-version = "0.0.38"
+version = "0.0.39"
 dependencies = [
  "async-stream",
  "brz-ctx",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "brz-mysql-derive"
-version = "0.0.38"
+version = "0.0.39"
 dependencies = [
  "proc-macro2",
  "quote",
