@@ -179,6 +179,11 @@ both a missing row and a NULL column are possible.
 `FromMysqlCol` decodes one column by position. Implementations cover `i8` through
 `i64`, `u8` through `u64`, `isize`/`usize`, `f32`/`f64`, `bool`, `String`, `Vec<u8>`, `BinaryColumn`,
 Chrono date/time types, decimals, `Json<T>`, `serde_json::Value` and `Option<T>`.
+Signed and unsigned MySQL integer columns decode into any of these Rust integer
+types when the value fits. For example, `SELECT LAST_INSERT_ID()` can decode
+directly into `i64`. Out-of-range values, including negative values for unsigned
+targets, return `MysqlError::Decode`. This conversion does not extend to BIT or YEAR.
+
 Every column type also implements `FromMysqlRow` for exactly one column;
 tuples of 1 to 16 column types decode the same number of columns in SELECT order.
 

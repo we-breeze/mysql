@@ -517,3 +517,82 @@ async fn binary_columns_distinguish_empty_null_missing_and_invalid_results() {
     );
     mysql.close().await;
 }
+
+#[tokio::test]
+async fn integer_columns_cross_signedness_only_when_representable() {
+    let Some(mysql) = service().await else { return };
+    #[derive(FromMysqlRow)]
+    struct InsertId {
+        id: i64,
+    }
+    let inserted: InsertId = mysql
+        .fetch_one("SELECT LAST_INSERT_ID() AS id", ())
+        .await
+        .unwrap();
+    assert_eq!(inserted.id, 0);
+    scalar(
+        &mysql,
+        "SELECT CAST(9223372036854775807 AS UNSIGNED)",
+        i64::MAX,
+    )
+    .await;
+    scalar(&mysql, "SELECT CAST(0 AS SIGNED)", 0_u64).await;
+    scalar(&mysql, "SELECT CAST(255 AS SIGNED)", u8::MAX).await;
+    scalar(&mysql, "SELECT CAST(127 AS UNSIGNED)", i8::MAX).await;
+    let row: MysqlRow = mysql
+        .fetch_one(
+            "SELECT CAST(9223372036854775808 AS UNSIGNED), CAST(-1 AS SIGNED), \
+         CAST(256 AS SIGNED), CAST(128 AS UNSIGNED)",
+            (),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        row.get_at::<i64>(0),
+        Err(MysqlError::Decode { .. })
+    ));
+    assert!(matches!(
+        row.get_at::<u64>(1),
+        Err(MysqlError::Decode { .. })
+    ));
+    assert!(matches!(
+        row.get_at::<u8>(2),
+        Err(MysqlError::Decode { .. })
+    ));
+    assert!(matches!(
+        row.get_at::<i8>(3),
+        Err(MysqlError::Decode { .. })
+    ));
+}
+
+#[tokio::test]
+async fn bit_and_year_keep_unsigned_decoding() {
+    let Some(mysql) = service().await else { return };
+    mysql
+        .execute(
+            "CREATE TABLE IF NOT EXISTS brz_mysql_special_types (bits BIT(8), y YEAR PRIMARY KEY)",
+            (),
+        )
+        .await
+        .unwrap();
+    mysql
+        .execute(
+            "REPLACE INTO brz_mysql_special_types VALUES (b'101', 2026)",
+            (),
+        )
+        .await
+        .unwrap();
+    let row: MysqlRow = mysql
+        .fetch_one("SELECT bits, y FROM brz_mysql_special_types LIMIT 1", ())
+        .await
+        .unwrap();
+    assert_eq!(row.get_at::<u64>(0).unwrap(), 5);
+    assert_eq!(row.get_at::<u64>(1).unwrap(), 2026);
+    for index in 0..2 {
+        assert!(matches!(
+            row.get_at::<i64>(index),
+            Err(MysqlError::Decode { .. })
+        ));
+    }
+    mysql.close().await;
+}

@@ -64,8 +64,52 @@ macro_rules! decode_column {
     )+};
 }
 
-decode_column!("signed integer"; i8, i16, i32, i64);
-decode_column!("unsigned integer"; u8, u16, u32, u64);
+fn decode_integer<T: TryFrom<i64> + TryFrom<u64>>(
+    row: &MysqlRow,
+    index: usize,
+    signed: bool,
+    expected: &'static str,
+) -> MysqlResult<T> {
+    let column = row.column_name(index)?;
+    let invalid = || MysqlError::Decode {
+        column: column.to_owned(),
+        expected,
+    };
+    let value = row.inner.try_get_raw(index).map_err(|_| invalid())?;
+    if value.is_null() {
+        return Err(MysqlError::UnexpectedNull {
+            column: column.to_owned(),
+        });
+    }
+    let ty = value.type_info();
+    if <i64 as Type<MySql>>::compatible(&ty) {
+        let n = i64::decode(value).map_err(|_| invalid())?;
+        T::try_from(n).map_err(|_| invalid())
+    } else if <u64 as Type<MySql>>::compatible(&ty) {
+        // SQLx also accepts BIT and YEAR as unsigned. Keep their existing target types.
+        if signed && matches!(ty.name(), "BIT" | "YEAR") {
+            return Err(invalid());
+        }
+        let n = u64::decode(value).map_err(|_| invalid())?;
+        T::try_from(n).map_err(|_| invalid())
+    } else {
+        Err(invalid())
+    }
+}
+
+macro_rules! integer_columns {
+    ($signed:literal; $($type:ty),+ $(,)?) => {$(
+        impl FromMysqlCol for $type {
+            fn from_mysql_col(row: &MysqlRow, index: usize) -> MysqlResult<Self> {
+                decode_integer(row, index, $signed, concat!("integer in range for ", stringify!($type)))
+            }
+        }
+    )+};
+}
+
+integer_columns!(true; i8, i16, i32, i64, isize);
+integer_columns!(false; u8, u16, u32, u64, usize);
+
 decode_column!("floating-point number"; f32);
 decode_column!("boolean"; bool);
 decode_column!("bytes"; Vec<u8>);
@@ -108,28 +152,6 @@ impl FromMysqlCol for f64 {
         } else {
             decode(row, index, "floating-point number")
         }
-    }
-}
-
-impl FromMysqlCol for isize {
-    fn from_mysql_col(row: &MysqlRow, index: usize) -> MysqlResult<Self> {
-        let value = i64::from_mysql_col(row, index)?;
-        let column = row.column_name(index)?;
-        Self::try_from(value).map_err(|_| MysqlError::Decode {
-            column: column.to_string(),
-            expected: "isize",
-        })
-    }
-}
-
-impl FromMysqlCol for usize {
-    fn from_mysql_col(row: &MysqlRow, index: usize) -> MysqlResult<Self> {
-        let value = u64::from_mysql_col(row, index)?;
-        let column = row.column_name(index)?;
-        Self::try_from(value).map_err(|_| MysqlError::Decode {
-            column: column.to_string(),
-            expected: "usize",
-        })
     }
 }
 
